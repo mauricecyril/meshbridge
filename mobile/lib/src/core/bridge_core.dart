@@ -2,11 +2,13 @@
 //
 // Given a message heard on one mesh, BridgeCore decides whether to relay it
 // and produces the text to send on the other mesh. The rules match the Linux
-// bridge (bridge/meshbridge.py) so both variants behave the same:
+// bridge (bridge/meshbridge.py) so both variants behave the same. Two modes
+// (BridgeMode): MeshCore <-> Meshtastic, or two Meshtastic radios "A" and "B"
+// on meshes that cannot hear each other (e.g. LongFast and LongTurbo).
 //
-//  * Loop prevention: never relay our own radio's messages, and never relay
-//    text that already carries a bridge tag ("[MC]" / "[MT]"), which is what
-//    another bridge (or this one) would have produced.
+//  * Loop prevention: never relay our own radios' messages, and never relay
+//    text that already carries a bridge tag ("[MC]", "[MT]", "[MTA]",
+//    "[MTB]"), which is what another bridge (or this one) would have produced.
 //  * Duplicates: the same sender saying the same thing is relayed once per
 //    dedupe window (default 10 minutes). Different senders saying "ok" are
 //    both relayed.
@@ -17,7 +19,35 @@
 import 'filters.dart';
 import 'text.dart';
 
-enum Mesh { meshcore, meshtastic }
+enum Mesh { meshcore, meshtastic, meshtasticB }
+
+/// What the bridge connects. In [meshtasticMeshtastic] the second radio
+/// (stored where the MeshCore radio is in the other mode, and in
+/// [ChannelPair.meshcore]) is Meshtastic radio B; radio A takes the
+/// Meshtastic place. The ESP32 / nRF52840 firmware does the same.
+enum BridgeMode {
+  meshcoreMeshtastic('mc-mt'),
+  meshtasticMeshtastic('mt-mt');
+
+  /// The firmware's word for the mode ("mode mt-mt").
+  final String word;
+  const BridgeMode(this.word);
+
+  bool get twoMeshtastic => this == meshtasticMeshtastic;
+
+  /// Name of the radio in the Meshtastic place, and of the other radio.
+  String get meshtasticName => twoMeshtastic ? 'Meshtastic A' : 'Meshtastic';
+  String get otherName => twoMeshtastic ? 'Meshtastic B' : 'MeshCore';
+
+  /// Channel slots on the other radio: MeshCore has 40, Meshtastic 8.
+  int get otherSlots => twoMeshtastic ? 8 : 40;
+
+  static BridgeMode? parse(String? s) => switch (s) {
+    'mc-mt' => meshcoreMeshtastic,
+    'mt-mt' => meshtasticMeshtastic,
+    _ => null,
+  };
+}
 
 enum Direction {
   both,
@@ -31,7 +61,10 @@ enum Direction {
       Direction.values.firstWhere((d) => d.name == s, orElse: () => Direction.both);
 }
 
-/// Links a MeshCore channel slot to a Meshtastic channel slot.
+/// Links a MeshCore channel slot to a Meshtastic channel slot. In
+/// [BridgeMode.meshtasticMeshtastic], [meshcore] is radio B's slot and
+/// [meshtastic] radio A's; [Direction.mtToMc] then means A -> B and
+/// [Direction.mcToMt] B -> A.
 class ChannelPair {
   final int meshcore;
   final int meshtastic;
@@ -62,8 +95,14 @@ class ChannelPair {
 /// sane ranges so a corrupted preference cannot, for example, disable the
 /// send gap and flood the airwaves.
 class BridgeConfig {
+  final BridgeMode mode;
   final String tagFromMeshcore;
   final String tagFromMeshtastic;
+
+  /// Meshtastic-to-Meshtastic: tags on messages from radio A (into B) and
+  /// from radio B (into A).
+  final String tagFromMeshtasticA;
+  final String tagFromMeshtasticB;
   final bool meshtasticLongNames;
   final int maxNameChars;
   final int maxBytesMeshcore;
@@ -77,8 +116,11 @@ class BridgeConfig {
   final List<ChannelPair> channels;
 
   const BridgeConfig({
+    this.mode = BridgeMode.meshcoreMeshtastic,
     this.tagFromMeshcore = '[MC]',
     this.tagFromMeshtastic = '[MT]',
+    this.tagFromMeshtasticA = '[MTA]',
+    this.tagFromMeshtasticB = '[MTB]',
     this.meshtasticLongNames = false,
     this.maxNameChars = 20,
     this.maxBytesMeshcore = 130,
@@ -93,6 +135,7 @@ class BridgeConfig {
   });
 
   BridgeConfig copyWith({
+    BridgeMode? mode,
     String? tagFromMeshcore,
     String? tagFromMeshtastic,
     bool? meshtasticLongNames,
@@ -103,8 +146,11 @@ class BridgeConfig {
     List<ChannelPair>? channels,
   }) =>
       BridgeConfig(
+        mode: mode ?? this.mode,
         tagFromMeshcore: tagFromMeshcore ?? this.tagFromMeshcore,
         tagFromMeshtastic: tagFromMeshtastic ?? this.tagFromMeshtastic,
+        tagFromMeshtasticA: tagFromMeshtasticA,
+        tagFromMeshtasticB: tagFromMeshtasticB,
         meshtasticLongNames: meshtasticLongNames ?? this.meshtasticLongNames,
         maxNameChars: maxNameChars,
         maxBytesMeshcore: maxBytesMeshcore,
@@ -118,7 +164,13 @@ class BridgeConfig {
         channels: channels ?? this.channels,
       );
 
+  /// The settings for [newMode]: the channel pairs start over with primary
+  /// to primary, because the other radio's slots mean something else.
+  BridgeConfig withMode(BridgeMode newMode) =>
+      newMode == mode ? this : copyWith(mode: newMode, channels: const [ChannelPair(meshcore: 0, meshtastic: 0)]);
+
   Map<String, Object> toJson() => {
+        'mode': mode.word,
         'tag_from_meshcore': tagFromMeshcore,
         'tag_from_meshtastic': tagFromMeshtastic,
         'meshtastic_long_names': meshtasticLongNames,
@@ -138,13 +190,16 @@ class BridgeConfig {
 
     int clampInt(Object? v, int def, int lo, int hi) => v is int ? v.clamp(lo, hi) : def;
 
+    final mode = BridgeMode.parse(j['mode'] as String?) ?? BridgeMode.meshcoreMeshtastic;
     final rawChannels = j['channels'];
     final channels = <ChannelPair>[
       if (rawChannels is List)
-        for (final c in rawChannels.take(16)) ?ChannelPair.fromJson(c),
+        for (final c in rawChannels.take(16))
+          if (ChannelPair.fromJson(c) case final p? when p.meshcore < mode.otherSlots) p,
     ];
     final rawPrefixes = j['ignore_prefixes'];
     return BridgeConfig(
+      mode: mode,
       tagFromMeshcore: tag(j['tag_from_meshcore'], d.tagFromMeshcore),
       tagFromMeshtastic: tag(j['tag_from_meshtastic'], d.tagFromMeshtastic),
       meshtasticLongNames: j['meshtastic_long_names'] == true,
@@ -194,6 +249,10 @@ class BridgeCore {
   /// Our Meshtastic radio's node number, used to ignore echoes.
   int? meshtasticSelfNum;
 
+  /// Meshtastic-to-Meshtastic: radio B's node number. Packets from either of
+  /// our radios are never relayed, on either side.
+  int? meshtasticBSelfNum;
+
   BridgeCore(this.cfg, {Clock? clock})
       : _now = clock ?? monotonicMs,
         _dedupe = Deduper(ttlMs: cfg.dedupeSeconds * 1000, clock: clock),
@@ -212,7 +271,9 @@ class BridgeCore {
 
   static const meshcoreMaxTextLen = 160;
 
-  List<String> get _tags => [cfg.tagFromMeshcore, cfg.tagFromMeshtastic];
+  // Every bridge tag counts in both modes: text that already crossed any
+  // meshbridge is never relayed again.
+  List<String> get _tags => [cfg.tagFromMeshcore, cfg.tagFromMeshtastic, cfg.tagFromMeshtasticA, cfg.tagFromMeshtasticB];
 
   String? _shouldDrop(String body, String senderKey) {
     if (body.isEmpty) return 'empty';
@@ -237,6 +298,7 @@ class BridgeCore {
     // message never shows control or bidi characters in the UI or the log.
     var sender = cleanText(rawSender, cfg.maxNameChars);
     if (sender.isEmpty) sender = '?';
+    if (cfg.mode.twoMeshtastic) return Decision(const [], 'no MeshCore radio in this mode', sender);
     if (targets.isEmpty) return Decision(const [], 'channel not mapped', sender);
     if (textType != 0) return Decision(const [], 'not plain text', sender);
     // The own-radio check compares the raw name, exactly as the radio sent it.
@@ -257,7 +319,9 @@ class BridgeCore {
   }
 
   /// A text packet heard on Meshtastic. Only channel broadcasts are relayed,
-  /// never direct messages to the bridge's node.
+  /// never direct messages to the bridge's node. [heardByB]: heard by radio
+  /// B in Meshtastic-to-Meshtastic mode (otherwise radio A, or the only
+  /// Meshtastic radio).
   Decision fromMeshtastic({
     required int from,
     required int to,
@@ -265,6 +329,7 @@ class BridgeCore {
     required String text,
     required String shortName,
     required String longName,
+    bool heardByB = false,
   }) {
     final preferred = cfg.meshtasticLongNames ? longName : shortName;
     final fallback = cfg.meshtasticLongNames ? shortName : longName;
@@ -272,24 +337,42 @@ class BridgeCore {
     sender = cleanText(sender, cfg.maxNameChars);
     if (sender.isEmpty) sender = '?';
 
-    if (meshtasticSelfNum != null && from == meshtasticSelfNum) return Decision(const [], 'own radio', sender);
+    final twoMt = cfg.mode.twoMeshtastic;
+    if (heardByB && !twoMt) return Decision(const [], 'no radio B in this mode', sender);
+    if ((meshtasticSelfNum != null && from == meshtasticSelfNum) ||
+        (twoMt && meshtasticBSelfNum != null && from == meshtasticBSelfNum)) {
+      return Decision(const [], 'own radio', sender);
+    }
     if (to != 0xFFFFFFFF) return Decision(const [], 'direct message', sender);
-    final targets = [
-      for (final p in cfg.channels)
-        if (p.meshtastic == channel && p.direction.mtToMcEnabled) p.meshcore,
-    ];
+    // Radio A (or the only Meshtastic radio) sends to the pair's other slot;
+    // radio B sends to the pair's Meshtastic (A) slot.
+    final targets = heardByB
+        ? [
+            for (final p in cfg.channels)
+              if (p.meshcore == channel && p.direction.mcToMtEnabled) p.meshtastic,
+          ]
+        : [
+            for (final p in cfg.channels)
+              if (p.meshtastic == channel && p.direction.mtToMcEnabled) p.meshcore,
+          ];
     if (targets.isEmpty) return Decision(const [], 'channel not mapped', sender);
 
     final body = cleanText(text);
+    // The same key for both Meshtastic radios: a node heard on both meshes
+    // (where they overlap) is relayed once, not copied back.
     final key = 'mt:$from';
     final why = _shouldDrop(body, key);
     if (why != null) return Decision(const [], why, sender);
     _dedupe.add('$key|$body');
     final now = _now();
+    final (Mesh target, String tag, int budget) = !twoMt
+        ? (Mesh.meshcore, cfg.tagFromMeshtastic, meshcoreBudget)
+        : heardByB
+        ? (Mesh.meshtastic, cfg.tagFromMeshtasticB, cfg.maxBytesMeshtastic)
+        : (Mesh.meshtasticB, cfg.tagFromMeshtasticA, cfg.maxBytesMeshtastic);
     return Decision([
       for (final ch in targets)
-        for (final part in relayParts(cfg.tagFromMeshtastic, sender, body, meshcoreBudget))
-          Outgoing(Mesh.meshcore, ch, part, now),
+        for (final part in relayParts(tag, sender, body, budget)) Outgoing(target, ch, part, now),
     ], null, sender);
   }
 }

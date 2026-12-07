@@ -74,11 +74,22 @@ void saveSettings() {
 static void loadSettings() {
   const char *why = nullptr;
   if (!settingsFromDefaults(s_defaults, MT_ADDRESS, MT_PIN, MC_ADDRESS, MC_PIN, DEFAULT_CHANNEL_PAIRS,
-                            sizeof(DEFAULT_CHANNEL_PAIRS) / sizeof(DEFAULT_CHANNEL_PAIRS[0]), CONTROL_PASSKEY, &why))
+                            sizeof(DEFAULT_CHANNEL_PAIRS) / sizeof(DEFAULT_CHANNEL_PAIRS[0]), CONTROL_PASSKEY, &why,
+                            BRIDGE_MODE))
     out(TO_SERIAL, "config.h problem: %s (that value is ignored)", why);
 
   Settings saved;
   size_t n = hwLoadSettings(&saved, sizeof(saved)) ? sizeof(saved) : 0;
+  if (n == 0) {
+    // Saved by firmware with the older layout (before the bridge mode was
+    // added)? Convert it, so an update keeps radios, PINs and pairs.
+    SettingsV1 old;
+    if (hwLoadSettings(&old, sizeof(old)) && settingsFromV1(old, saved)) {
+      n = sizeof(saved);
+      hwSaveSettings(&saved, sizeof(saved));
+      out(TO_SERIAL, "Converted saved settings from the previous firmware");
+    }
+  }
   if (n == sizeof(saved) && settingsValid(saved) && saved.compiledHash == s_defaults.compiledHash) {
     g_settings = saved;
     out(TO_SERIAL, "Using saved settings");
@@ -153,9 +164,12 @@ static Deduper s_dedupe;
 static Outbox s_toMt, s_toMc;
 
 // Returns true if the message should be relayed (and remembers it).
+// Every meshbridge tag counts in both modes: text that already crossed any
+// bridge is never relayed again.
 static bool accept(const char *side, const char *senderKey, const char *body) {
   if (!body[0]) return false;
-  if (hasRelayTag(body, TAG_FROM_MC, TAG_FROM_MT)) return false;  // a relay, not a person
+  if (hasRelayTag(body, TAG_FROM_MC, TAG_FROM_MT) || hasRelayTag(body, TAG_FROM_MTA, TAG_FROM_MTB))
+    return false;  // a relay, not a person
   uint32_t h = fnvAdd(FNV_START, side, strlen(side));
   h = fnvAdd(h, senderKey, strlen(senderKey));
   h = fnvAdd(h, "|", 1);
@@ -184,11 +198,22 @@ void relayFromMeshCore(const McChannelMsg &m, const char *selfName) {
   out(TO_ALL, "log MC ch%u -> MT ch%d (%u bytes)", m.channel, mt, (unsigned)n);
 }
 
-void relayFromMeshtastic(const MtEvent &ev, uint32_t myNodeNum, const char *senderName) {
+// Meshtastic-to-Meshtastic mode ("mt-mt"): radio A sits in the "mt" slot and
+// radio B in the "mc" slot. A packet heard by A goes to B with TAG_FROM_MTA,
+// and one heard by B goes to A with TAG_FROM_MTB.
+void relayFromMeshtastic(RadioId heardBy, const MtEvent &ev, const char *senderName) {
   if (ev.to != MT_BROADCAST) return;  // direct message: never relayed, not even logged
-  int mc = ev.channel <= MT_MAX_SLOT ? g_settings.pairs.mcFor((uint8_t)ev.channel) : -1;
-  if (mc < 0) return;                 // channel not bridged Meshtastic -> MeshCore
-  if (ev.from == 0 || ev.from == myNodeNum) return;  // our own transmission
+  const bool mtmt = radiosMode() == MODE_MT_MT;
+  if (heardBy == RADIO_MC && !mtmt) return;
+  const bool fromB = heardBy == RADIO_MC;
+  int dest = -1;
+  if (ev.channel <= MT_MAX_SLOT)
+    dest = fromB ? g_settings.pairs.mtFor((uint8_t)ev.channel) : g_settings.pairs.mcFor((uint8_t)ev.channel);
+  if (dest < 0) return;  // channel not bridged in this direction
+  // Our own transmissions: in mt-mt mode either of our radios' node numbers,
+  // so radio A's relays heard by radio B (or by a node that repeats them
+  // into the other mesh) are never copied back.
+  if (ev.from == 0 || isOwnMeshtasticNode(ev.from)) return;
   // Stored while nobody was connected? (needs a clock: MeshCore's)
   uint32_t now = meshcoreClock();
   if (now && ev.rxTime > 1600000000u && now > ev.rxTime + 120) return;
@@ -197,13 +222,26 @@ void relayFromMeshtastic(const MtEvent &ev, uint32_t myNodeNum, const char *send
   sender[utf8Cut(sender, strlen(sender), MAX_NAME_BYTES)] = 0;
   sanitizeText(ev.text, ev.textLen, body, sizeof(body));
   snprintf(key, sizeof(key), "%08x", (unsigned)ev.from);
+  // Same "mt" key for both Meshtastic radios: one node heard on both meshes
+  // (where they overlap) is relayed once, not echoed back.
   if (!accept("mt", key, body)) { g_stats.dropped++; return; }
-  // MeshCore puts "OurName: " in front and cuts the whole thing at about
-  // 160 bytes; MAX_BYTES_MC leaves room for that.
   char text[Outbox::SLOT_BYTES];
-  size_t n = formatRelay(text, sizeof(text), TAG_FROM_MT, sender, body, MAX_BYTES_MC);
-  if (!s_toMc.push(text, (uint8_t)mc)) { g_stats.dropped++; out(TO_ALL, "log MeshCore queue full, dropped"); return; }
-  out(TO_ALL, "log MT ch%u -> MC ch%d (%u bytes)", (unsigned)ev.channel, mc, (unsigned)n);
+  size_t n;
+  if (!mtmt) {
+    // MeshCore puts "OurName: " in front and cuts the whole thing at about
+    // 160 bytes; MAX_BYTES_MC leaves room for that.
+    n = formatRelay(text, sizeof(text), TAG_FROM_MT, sender, body, MAX_BYTES_MC);
+    if (!s_toMc.push(text, (uint8_t)dest)) { g_stats.dropped++; out(TO_ALL, "log MeshCore queue full, dropped"); return; }
+    out(TO_ALL, "log MT ch%u -> MC ch%d (%u bytes)", (unsigned)ev.channel, dest, (unsigned)n);
+  } else if (!fromB) {
+    n = formatRelay(text, sizeof(text), TAG_FROM_MTA, sender, body, MAX_BYTES_MT);
+    if (!s_toMc.push(text, (uint8_t)dest)) { g_stats.dropped++; out(TO_ALL, "log Meshtastic B queue full, dropped"); return; }
+    out(TO_ALL, "log MT-A ch%u -> MT-B ch%d (%u bytes)", (unsigned)ev.channel, dest, (unsigned)n);
+  } else {
+    n = formatRelay(text, sizeof(text), TAG_FROM_MTB, sender, body, MAX_BYTES_MT);
+    if (!s_toMt.push(text, (uint8_t)dest)) { g_stats.dropped++; out(TO_ALL, "log Meshtastic A queue full, dropped"); return; }
+    out(TO_ALL, "log MT-B ch%u -> MT-A ch%d (%u bytes)", (unsigned)ev.channel, dest, (unsigned)n);
+  }
 }
 
 // Sends at most one queued message per radio, respecting the send gaps.
@@ -214,7 +252,8 @@ static void pumpOutboxes(uint32_t now) {
     s_toMt.pop();
     s_toMt.lastSend = now;
   }
-  if (s_toMc.front() && radioReady(RADIO_MC) && now - s_toMc.lastSend >= GAP_MC_MS) {
+  const uint32_t gapMc = radiosMode() == MODE_MT_MT ? GAP_MT_MS : GAP_MC_MS;  // the "mc" slot's radio
+  if (s_toMc.front() && radioReady(RADIO_MC) && now - s_toMc.lastSend >= gapMc) {
     if (radioSend(RADIO_MC, s_toMc.frontChannel(), s_toMc.front())) g_stats.toMc++;
     s_toMc.pop();
     s_toMc.lastSend = now;

@@ -4,6 +4,10 @@
 > both radios over Bluetooth instead, configurable from `config.h`, the phone app or a USB
 > console.
 
+> This wired sketch bridges MeshCore and Meshtastic only. To bridge two Meshtastic meshes
+> (e.g. LongFast and LongTurbo), use the Bluetooth bridge board, the phone app or the Pi:
+> [meshtastic-to-meshtastic.md](meshtastic-to-meshtastic.md).
+
 No computer: a third ESP32 runs [`esp32/meshbridge_esp32`](../esp32/meshbridge_esp32/meshbridge_esp32.ino)
 and talks to both Heltec boards over UART wires. Both Heltecs keep their **stock** firmware.
 

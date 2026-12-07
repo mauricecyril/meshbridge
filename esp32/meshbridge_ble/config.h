@@ -11,6 +11,19 @@
 #include "bridge_logic.h"
 
 // ---------------------------------------------------------------------------
+// What to bridge
+// ---------------------------------------------------------------------------
+// MODE_MC_MT  a MeshCore radio and a Meshtastic radio (the default).
+// MODE_MT_MT  two Meshtastic radios whose meshes cannot hear each other, for
+//             example one set to the LongFast preset and one to LongTurbo,
+//             or the same preset on two frequency slots. Then MT_ADDRESS /
+//             MT_PIN are radio A, MC_ADDRESS / MC_PIN are radio B, and in the
+//             channel pairs below the first number is radio B's slot (0-7).
+// Can also be changed later with the phone app or the "mode" command.
+// See docs/meshtastic-to-meshtastic.md.
+#define BRIDGE_MODE MODE_MC_MT
+
+// ---------------------------------------------------------------------------
 // The two radios (preconfigured setup)
 // ---------------------------------------------------------------------------
 // Bluetooth address of each radio, "AA:BB:CC:DD:EE:FF", or "" to set it at
@@ -18,7 +31,7 @@
 // scan, or the radio's own app (Meshtastic: Settings > Bluetooth; it is also
 // shown on the Heltec screen on some firmware versions).
 #define MT_ADDRESS ""   // Meshtastic radio
-#define MC_ADDRESS ""   // MeshCore radio (BLE companion firmware)
+#define MC_ADDRESS ""   // MeshCore radio (BLE companion firmware), or radio B in MODE_MT_MT
 
 // Pairing PIN of each radio: six digits (e.g. 123456), or -1 for none.
 //   Meshtastic: Settings > Bluetooth > Pairing mode. "Fixed PIN" (default
@@ -37,6 +50,8 @@
 // ---------------------------------------------------------------------------
 // MeshCore slot 0 = Public; Meshtastic slot 0 = primary channel (e.g. LongFast).
 // Direction: DIR_BOTH, DIR_MC_TO_MT (MeshCore -> Meshtastic only) or DIR_MT_TO_MC.
+// In MODE_MT_MT: { radio B slot, radio A slot, direction }, where DIR_MT_TO_MC
+// means A -> B only and DIR_MC_TO_MT means B -> A only.
 // Unlisted channels are never bridged, and direct messages never are.
 static const ChannelPair DEFAULT_CHANNEL_PAIRS[] = {
   {0, 0, DIR_BOTH},
@@ -119,6 +134,8 @@ static const ChannelPair DEFAULT_CHANNEL_PAIRS[] = {
 // ---------------------------------------------------------------------------
 static const char TAG_FROM_MC[] = "[MC]";  // prefix on messages going INTO Meshtastic
 static const char TAG_FROM_MT[] = "[MT]";  // prefix on messages going INTO MeshCore
+static const char TAG_FROM_MTA[] = "[MTA]";  // MODE_MT_MT: prefix on messages from radio A (into B)
+static const char TAG_FROM_MTB[] = "[MTB]";  // MODE_MT_MT: prefix on messages from radio B (into A)
 static const size_t MAX_BYTES_MC = 130;    // MeshCore channel text budget
 static const size_t MAX_BYTES_MT = 200;    // Meshtastic text budget
 static const size_t MAX_NAME_BYTES = 20;   // sender names are cut to this

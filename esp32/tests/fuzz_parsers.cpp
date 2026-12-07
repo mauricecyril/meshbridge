@@ -165,12 +165,20 @@ static void fuzzCommand(const uint8_t *d, size_t n) {
   if (settingsValid(s)) {
     must(s.pairs.n <= MAX_PAIRS);
     for (uint8_t i = 0; i < s.pairs.n; i++) must(s.pairs.p[i].mc <= MC_MAX_SLOT && s.pairs.p[i].mt <= MT_MAX_SLOT);
+    must(s.mode <= MODE_MT_MT);
+    for (uint8_t i = 0; i < s.pairs.n; i++) must(s.pairs.p[i].mc <= slotMaxMc(s.mode));
     for (uint8_t i = 0; i < s.pairs.n; i++) {
       s.pairs.mtFor(s.pairs.p[i].mc);
       s.pairs.mcFor(s.pairs.p[i].mt);
     }
     settingsHash(s);
   }
+  // ...including the older layout that is converted after an update.
+  SettingsV1 v1;
+  memset(&v1, 0, sizeof(v1));
+  memcpy(&v1, d, n < sizeof(v1) ? n : sizeof(v1));
+  Settings up;
+  if (settingsFromV1(v1, up)) must(settingsValid(up) && up.mode == MODE_MC_MT);
 }
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {

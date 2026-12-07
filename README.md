@@ -11,6 +11,10 @@ Alice:  anyone at the trailhead?   ──►   [MC] Alice: anyone at the trailhe
 [MT] BOB1: yes, by the gate        ◄──   BOB1:  yes, by the gate
 ```
 
+**New: it can also bridge two Meshtastic meshes** that can't hear each other, such as a
+LongFast mesh and a LongTurbo mesh, with two Meshtastic radios. See
+**[docs/meshtastic-to-meshtastic.md](docs/meshtastic-to-meshtastic.md)**.
+
 > ⚠️ **Disclaimer: AI-assisted ("vibe-coded") project.** Most of this code and documentation
 > was written with an AI coding assistant and then reviewed and tested with automated tests.
 > It has had limited testing on real radios and may contain mistakes. Read the code before you
@@ -31,7 +35,9 @@ Alice:  anyone at the trailhead?   ──►   [MC] Alice: anyone at the trailhe
 >    open the **web flasher** in Chrome or Edge, click your board, click **Install**, and write
 >    down the six-digit passkey it shows. On Android the phone app can do this too, over a
 >    USB-OTG cable (**Make a new bridge board**).
-> 3. In the phone app, open **Bridge board → Guided setup** and follow the six steps.
+> 3. In the phone app, open **Bridge board → Guided setup** and follow the steps. (For two
+>    Meshtastic meshes, e.g. LongFast and LongTurbo, pick **Meshtastic ⇄ Meshtastic** in step 3
+>    and use two Meshtastic radios: [docs/meshtastic-to-meshtastic.md](docs/meshtastic-to-meshtastic.md).)
 > 4. Later, update the bridge from the phone over Bluetooth: **Bridge board → Firmware →
 >    Update**. No cable needed.
 >
@@ -79,6 +85,9 @@ New here? Start with the beginner quick start above and the [Downloads](#downloa
 10. [Troubleshooting](#10-troubleshooting)
 11. [For developers](#11-for-developers)
 12. [Credits and licence](#12-credits-and-licence)
+
+Bridging two Meshtastic meshes (LongFast ⇄ LongTurbo and similar) instead:
+[docs/meshtastic-to-meshtastic.md](docs/meshtastic-to-meshtastic.md).
 
 ---
 
@@ -131,6 +140,13 @@ sequenceDiagram
 **Why the `[MC]` / `[MT]` tag?** It tells people the message came through the bridge, and it
 stops loops: the bridge never relays a message that already carries a tag, so its own relays
 (or another bridge's) can't bounce back and forth.
+
+**Two Meshtastic meshes instead?** Radios on different presets or frequency slots (say
+LongFast and LongTurbo) never hear each other. In *Meshtastic-to-Meshtastic* mode the bridge
+uses two Meshtastic radios, A and B, with the same rules; relayed text carries `[MTA]` or
+`[MTB]`. Works on the Pi/Linux bridge, the bridge board (ESP32 / nRF52840) and the phone app,
+not on the wired ESP32 sketch (D). Guide:
+[docs/meshtastic-to-meshtastic.md](docs/meshtastic-to-meshtastic.md).
 
 ---
 
@@ -704,11 +720,14 @@ Every key is optional. Full commented file: [`bridge/config.example.toml`](bridg
 
 | Key | Default | Meaning |
 |---|---|---|
+| `[bridge] mode` | `"meshcore-meshtastic"` | or `"meshtastic-meshtastic"`: two Meshtastic radios, `[meshtastic]` = A and `[meshtastic_b]` = B ([guide](docs/meshtastic-to-meshtastic.md)) |
 | `[meshcore] transport`, `[meshtastic] transport` | `"serial"` | `"serial"` (USB) or `"ble"` (Bluetooth); can be mixed |
 | `[meshcore] port`, `[meshtastic] port` | `"auto"` | serial ports; `auto` finds the MeshCore radio by asking each port |
 | `ble_address` (each radio), `[meshcore] ble_pin` | – | Bluetooth address or name (`--scan-ble`), optional MeshCore PIN |
 | `[[channels]] meshcore / meshtastic / direction` | `0 / 0 / "both"` | channel pairs to bridge (section 6) |
 | `tag_from_meshcore` / `tag_from_meshtastic` | `"[MC]"` / `"[MT]"` | prefix on relayed text; must be different and non-empty |
+| `[[channels]] meshtastic / meshtastic_b / direction` | `0 / 0 / "both"` | Meshtastic-to-Meshtastic mode: radio A's slot, radio B's slot, `"both"`, `"a_to_b"` or `"b_to_a"` |
+| `tag_from_meshtastic_a` / `tag_from_meshtastic_b` | `"[MTA]"` / `"[MTB]"` | Meshtastic-to-Meshtastic mode: prefix on text from radio A / from radio B |
 | `meshtastic_name` | `"short"` | show Meshtastic senders by short or long name |
 | `max_bytes_meshcore` / `max_bytes_meshtastic` | `130` / `200` | longer text is split into parts (max 9); lowered automatically for a long MeshCore node name |
 | `send_gap_meshcore` / `send_gap_meshtastic` | `3.0` / `2.0` s | pause between transmissions, protects shared airtime (minimum 1 s) |

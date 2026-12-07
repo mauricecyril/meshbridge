@@ -1,5 +1,9 @@
 # meshbridge configuration. Copy to /etc/meshbridge/config.toml (install.sh does this).
 # Every key is optional; the values shown are the defaults.
+#
+# Two Meshtastic meshes (e.g. LongFast and LongTurbo) instead of MeshCore + Meshtastic?
+# Set mode = "meshtastic-meshtastic" under [bridge] and see the example at the end of this
+# file, or docs/meshtastic-to-meshtastic.md.
 
 [meshcore]
 # transport: "serial" (USB, needs "USB Serial Companion" firmware) or
@@ -20,6 +24,7 @@ transport = "serial"
 port = "auto"
 
 [bridge]
+mode = "meshcore-meshtastic"   # or "meshtastic-meshtastic" (two Meshtastic radios, see below)
 tag_from_meshcore = "[MC]"     # prefix on messages relayed INTO Meshtastic
 tag_from_meshtastic = "[MT]"   # prefix on messages relayed INTO MeshCore
 meshtastic_name = "short"      # "short" (4-char) or "long" Meshtastic sender name
@@ -49,3 +54,28 @@ direction = "both"
 # meshcore = 1
 # meshtastic = 1
 # direction = "both"
+
+# ---------------------------------------------------------------------------------------
+# Meshtastic-to-Meshtastic mode: two Meshtastic radios on meshes that can't hear each
+# other, e.g. radio A on the LongFast preset and radio B on LongTurbo (or another frequency
+# slot). [meshtastic] is radio A, [meshtastic_b] radio B (same keys); [meshcore] is unused.
+# Relayed text gets tag_from_meshtastic_a ("[MTA]", came from A) or tag_from_meshtastic_b
+# ("[MTB]", came from B). The bridge refuses to start if both radios are on the same preset
+# and frequency slot (they would be one mesh). Guide: docs/meshtastic-to-meshtastic.md
+#
+# [bridge]
+# mode = "meshtastic-meshtastic"
+# tag_from_meshtastic_a = "[MTA]"
+# tag_from_meshtastic_b = "[MTB]"
+#
+# [meshtastic]          # radio A; with two "auto" ports, A is the first USB device by name:
+# port = "auto"         # pin both to /dev/serial/by-path/... links so A and B never swap
+#
+# [meshtastic_b]        # radio B
+# transport = "serial"  # or "ble" with ble_address = "..."
+# port = "auto"
+#
+# [[channels]]          # replaces the MeshCore pairs above
+# meshtastic = 0        # radio A's slot (0 = primary)
+# meshtastic_b = 0      # radio B's slot
+# direction = "both"    # "both", "a_to_b" or "b_to_a"

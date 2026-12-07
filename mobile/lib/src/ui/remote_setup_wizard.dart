@@ -3,11 +3,14 @@
 //
 //   1. Before you start   what to prepare on the radios
 //   2. Bridge             find the ESP32, pair the phone with its passkey
-//   3. Meshtastic radio   bridge scans → tap the radio → PIN → Pair, live progress
-//   4. MeshCore radio     same
-//   5. Channels           which channels are bridged
-//   6. Test               bridge sends a test message into both meshes
-//   7. Done
+//   3. What to bridge     MeshCore ⇄ Meshtastic, or two Meshtastic radios
+//                         (e.g. LongFast ⇄ LongTurbo)
+//   4. Meshtastic radio   bridge scans → tap the radio → PIN → Pair, live progress
+//                         (radio A in Meshtastic-to-Meshtastic mode)
+//   5. MeshCore radio     same (or Meshtastic radio B)
+//   6. Channels           which channels are bridged
+//   7. Test               bridge sends a test message into both meshes
+//   8. Done
 //
 // The wizard only drives RemoteController; the ESP32 does the scanning and
 // pairing. Every step can be left and resumed: it shows what the bridge
@@ -24,7 +27,7 @@ import 'channel_pair_dialog.dart';
 import 'device_picker_page.dart';
 import 'remote_widgets.dart';
 
-enum _Step { intro, bridge, meshtastic, meshcore, channels, test, done }
+enum _Step { intro, bridge, mode, meshtastic, meshcore, channels, test, done }
 
 class RemoteSetupWizard extends StatefulWidget {
   final RemoteController controller;
@@ -59,7 +62,7 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
     c.clearPinRequest();
     showDialog<String>(
           context: context,
-          builder: (_) => PinDialog(radio: r, prompt: true),
+          builder: (_) => PinDialog(radio: r, prompt: true, mode: c.mode),
         )
         .then((pin) async {
           if (pin != null) await c.setPin(r, pin);
@@ -70,6 +73,7 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
   bool get _canContinue => switch (_step) {
     _Step.intro => true,
     _Step.bridge => c.connected,
+    _Step.mode => c.connected && !c.switchingMode,
     _Step.meshtastic =>
       c.radios[RemoteRadioId.meshtastic]!.state == RemoteRadioState.ready,
     _Step.meshcore =>
@@ -135,6 +139,7 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
               ...switch (_step) {
                 _Step.intro => _intro(context),
                 _Step.bridge => _bridge(context),
+                _Step.mode => _modeStep(context),
                 _Step.meshtastic => [
                   _RadioStep(controller: c, radio: RemoteRadioId.meshtastic),
                 ],
@@ -201,8 +206,10 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
   List<Widget> _intro(BuildContext context) => [
     _h(context, 'Before you start'),
     _p(
-      'The bridge board connects to both radios over Bluetooth and passes channel messages between '
-      'them, day and night. This phone is only used to set it up. It takes about 5 minutes.',
+      'The bridge board connects to two radios over Bluetooth and passes channel messages between '
+      'them, day and night: a MeshCore radio and a Meshtastic radio, or two Meshtastic radios on different '
+      'presets (for example LongFast and LongTurbo). This phone is only used to set it up. It takes about '
+      '5 minutes.',
     ),
     _bullet(
       context,
@@ -221,6 +228,13 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
       Icons.router_outlined,
       'MeshCore radio: "Companion – BLE" firmware. Note its Bluetooth PIN '
       '(default 123456, or the one on its screen).',
+    ),
+    _bullet(
+      context,
+      Icons.settings_input_antenna,
+      'Or, for two Meshtastic radios: set each one\'s preset in the Meshtastic app first (Settings › LoRa › '
+      'Modem preset), for example radio A on LongFast and radio B on LongTurbo. They must not use the same preset '
+      'and frequency slot, or they would be on one mesh with nothing to bridge.',
     ),
     _bullet(
       context,
@@ -329,6 +343,84 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
     ];
   }
 
+  List<Widget> _modeStep(BuildContext context) {
+    Widget option(BridgeMode m, IconData icon, String title, String text) {
+      final selected = c.mode == m;
+      return Card(
+        color: selected ? Theme.of(context).colorScheme.primaryContainer : null,
+        child: ListTile(
+          leading: Icon(icon),
+          title: Text(title),
+          subtitle: Text(text),
+          isThreeLine: true,
+          trailing: Icon(
+            selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+            color: Theme.of(context).colorScheme.primary,
+          ),
+          onTap: !c.supportsModes || c.switchingMode || selected ? null : () => _switchMode(m),
+        ),
+      );
+    }
+
+    return [
+      _h(context, 'What do you want to bridge?'),
+      _p('Pick the two radios the bridge connects. You can change this later.'),
+      option(
+        BridgeMode.meshcoreMeshtastic,
+        Icons.swap_horiz,
+        'MeshCore ⇄ Meshtastic',
+        'A MeshCore companion radio and a Meshtastic radio.',
+      ),
+      option(
+        BridgeMode.meshtasticMeshtastic,
+        Icons.compare_arrows,
+        'Meshtastic ⇄ Meshtastic',
+        'Two Meshtastic radios on meshes that can\'t hear each other, for example one on LongFast and one on '
+            'LongTurbo, or the same preset on two frequency slots.',
+      ),
+      if (c.switchingMode)
+        const Card(
+          child: ListTile(
+            leading: SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2.5)),
+            title: Text('Switching…'),
+            subtitle: Text('The bridge restarts. The app reconnects by itself in a few seconds.'),
+          ),
+        ),
+      if (!c.supportsModes)
+        _p(
+          'This bridge\'s firmware bridges MeshCore and Meshtastic only. To bridge two Meshtastic radios, '
+          'update its firmware first (Bridge board screen › Firmware › Update), then come back here.',
+        ),
+      if (c.mode.twoMeshtastic)
+        _p(
+          'In the next two steps, pair Meshtastic radio A, then radio B. Messages from A appear on B with "[MTA]" '
+          'in front, and messages from B appear on A with "[MTB]".',
+        ),
+    ];
+  }
+
+  Future<void> _switchMode(BridgeMode m) async {
+    final hasOther = c.radios[RemoteRadioId.meshcore]!.address != null;
+    if (hasOther) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text('Bridge ${m.meshtasticName} ⇄ ${m.otherName}?'),
+          content: Text(
+            'The bridge forgets its ${c.mode.otherName} radio, sets the channel pairs back to primary ⇄ primary, '
+            'and restarts.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Switch')),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+    await c.setMode(m);
+  }
+
   Future<void> _findBridge() async {
     final b = await Navigator.of(context).push<SavedRadio>(
       MaterialPageRoute(
@@ -354,9 +446,14 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
   List<Widget> _channels(BuildContext context) => [
     _h(context, 'Choose which channels are bridged'),
     _p(
-      'Each pair links a MeshCore channel slot to a Meshtastic channel slot. Only these channels are '
-      'bridged; direct messages never are. Slot 0 is MeshCore\'s Public channel and Meshtastic\'s primary '
-      'channel (e.g. LongFast).',
+      c.mode.twoMeshtastic
+          ? 'Each pair links a channel slot on Meshtastic radio A to a channel slot on radio B. Only these '
+                'channels are bridged; direct messages never are. Slot 0 is each radio\'s primary channel. To be '
+                'heard on the other side, the channel there needs the same name and key as the people using it '
+                '(the primary channel with the default key works out of the box).'
+          : 'Each pair links a MeshCore channel slot to a Meshtastic channel slot. Only these channels are '
+                'bridged; direct messages never are. Slot 0 is MeshCore\'s Public channel and Meshtastic\'s primary '
+                'channel (e.g. LongFast).',
     ),
     Card(
       child: Column(
@@ -366,14 +463,8 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
           for (final p in c.pairs)
             ListTile(
               leading: const Icon(Icons.swap_horiz),
-              title: Text(
-                'MeshCore ${p.meshcore}  ${directionArrow(p.direction)}  Meshtastic ${p.meshtastic}',
-              ),
-              subtitle: Text(switch (p.direction) {
-                Direction.both => 'both ways',
-                Direction.mcToMt => 'MeshCore to Meshtastic only',
-                Direction.mtToMc => 'Meshtastic to MeshCore only',
-              }),
+              title: Text(pairLabel(p, c.mode)),
+              subtitle: Text(directionText(p.direction, c.mode)),
               trailing: IconButton(
                 tooltip: 'Remove',
                 icon: const Icon(Icons.delete_outline),
@@ -387,7 +478,9 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
     if (!c.pairs.contains(const ChannelPair(meshcore: 0, meshtastic: 0)))
       FilledButton.tonalIcon(
         icon: const Icon(Icons.auto_awesome),
-        label: const Text('Add the usual pair: Public ⇄ primary'),
+        label: Text(
+          c.mode.twoMeshtastic ? 'Add the usual pair: primary ⇄ primary' : 'Add the usual pair: Public ⇄ primary',
+        ),
         onPressed: () =>
             c.addPair(const ChannelPair(meshcore: 0, meshtastic: 0)),
       ),
@@ -400,7 +493,7 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
           : () async {
               final p = await showDialog<ChannelPair>(
                 context: context,
-                builder: (_) => const ChannelPairDialog(),
+                builder: (_) => ChannelPairDialog(mode: c.mode),
               );
               if (p != null) await c.addPair(p);
             },
@@ -410,11 +503,16 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
   List<Widget> _test(BuildContext context) {
     final r = c.testResult;
     final s = c.stats;
+    final m = c.mode;
     return [
       _h(context, 'Send a test message'),
       _p(
-        'The bridge sends "meshbridge: test message from the bridge" into both meshes, on your first channel '
-        'pair. Check that it shows up in the Meshtastic app and in the MeshCore app (on another device).',
+        m.twoMeshtastic
+            ? 'The bridge sends "meshbridge: test message from the bridge" into both meshes, on your first channel '
+                  'pair. Check that it shows up in the Meshtastic app on a phone connected to a radio on each mesh '
+                  '(one on radio A\'s preset, one on radio B\'s).'
+            : 'The bridge sends "meshbridge: test message from the bridge" into both meshes, on your first channel '
+                  'pair. Check that it shows up in the Meshtastic app and in the MeshCore app (on another device).',
       ),
       FilledButton.icon(
         icon: const Icon(Icons.send),
@@ -435,8 +533,8 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
                 ),
                 title: Text(
                   r.meshtastic
-                      ? 'Sent into Meshtastic channel ${r.mtChannel}'
-                      : 'Not sent to Meshtastic: radio not connected',
+                      ? 'Sent into ${m.meshtasticName} channel ${r.mtChannel}'
+                      : 'Not sent to ${m.meshtasticName}: radio not connected',
                 ),
               ),
               ListTile(
@@ -448,8 +546,8 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
                 ),
                 title: Text(
                   r.meshcore
-                      ? 'Sent into MeshCore channel ${r.mcChannel}'
-                      : 'Not sent to MeshCore: radio not connected',
+                      ? 'Sent into ${m.otherName} channel ${r.mcChannel}'
+                      : 'Not sent to ${m.otherName}: radio not connected',
                 ),
               ),
             ],
@@ -458,11 +556,11 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
       const SizedBox(height: 8),
       _p(
         'Then try it for real: send a message on a bridged channel from one app. It should appear on the other '
-        'mesh with "[MC]" or "[MT]" and the sender\'s name in front.',
+        'mesh with ${m.twoMeshtastic ? '"[MTA]" or "[MTB]"' : '"[MC]" or "[MT]"'} and the sender\'s name in front.',
       ),
       if (s != null)
         Text(
-          'Relayed so far: ${s.toMeshtastic} to Meshtastic, ${s.toMeshcore} to MeshCore.',
+          'Relayed so far: ${s.toMeshtastic} to ${m.meshtasticName}, ${s.toMeshcore} to ${m.otherName}.',
           style: Theme.of(context).textTheme.bodySmall,
         ),
       TextButton.icon(
@@ -487,12 +585,12 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
       _bullet(
         context,
         mt.state == RemoteRadioState.ready ? Icons.check_circle : Icons.pending,
-        'Meshtastic radio: ${mt.state.label}',
+        '${c.mode.meshtasticName} radio: ${mt.state.label}',
       ),
       _bullet(
         context,
         mc.state == RemoteRadioState.ready ? Icons.check_circle : Icons.pending,
-        'MeshCore radio: ${mc.state.label}',
+        '${c.mode.otherName} radio: ${mc.state.label}',
       ),
       _bullet(
         context,
@@ -620,9 +718,11 @@ class _RadioStepState extends State<_RadioStep> {
   Widget build(BuildContext context) {
     final s = c.radios[r]!;
     final failure = c.lastFailure[r];
-    final title = r == RemoteRadioId.meshtastic
-        ? 'Pair the Meshtastic radio'
-        : 'Pair the MeshCore radio';
+    final mode = c.mode;
+    final isMt = r.isMeshtasticIn(mode);
+    final title = mode.twoMeshtastic
+        ? 'Pair ${c.radioLabel(r)} (${r == RemoteRadioId.meshtastic ? 'e.g. LongFast' : 'e.g. LongTurbo'})'
+        : 'Pair the ${c.radioLabel(r)} radio';
     final children = <Widget>[
       Padding(
         padding: const EdgeInsets.only(bottom: 12),
@@ -658,7 +758,7 @@ class _RadioStepState extends State<_RadioStep> {
             onPressed: () async {
               final pin = await showDialog<String>(
                 context: context,
-                builder: (_) => PinDialog(radio: r, prompt: true),
+                builder: (_) => PinDialog(radio: r, prompt: true, mode: mode),
               );
               if (pin != null) await c.setPin(r, pin);
             },
@@ -669,6 +769,7 @@ class _RadioStepState extends State<_RadioStep> {
             onRetry: () => c.repair(r),
             onChangePin: _changePin,
             onChooseOther: _chooseAgain,
+            mode: mode,
           ),
         if (s.state == RemoteRadioState.ready)
           Text(
@@ -699,8 +800,7 @@ class _RadioStepState extends State<_RadioStep> {
     }
 
     // Choosing a radio and its PIN.
-    final found = c.found.values.where((f) => f.kind == r).toList()
-      ..sort((a, b) => b.rssi.compareTo(a.rssi));
+    final found = c.candidatesFor(r);
     children.addAll([
       const Text('1. Tap your radio. The bridge is scanning, not your phone.'),
       const SizedBox(height: 8),
@@ -734,9 +834,9 @@ class _RadioStepState extends State<_RadioStep> {
               if (found.isEmpty)
                 ListTile(
                   leading: const Icon(Icons.help_outline),
-                  title: Text('No ${r.label} radio found'),
+                  title: Text('No ${isMt ? 'Meshtastic' : 'MeshCore'} radio found'),
                   subtitle: Text(
-                    r == RemoteRadioId.meshtastic
+                    isMt
                         ? 'Is it on, with Bluetooth on and Wi-Fi off, and disconnected from your phone?'
                         : 'Is it on, running "Companion – BLE" firmware, and disconnected from your phone?',
                   ),
@@ -771,7 +871,7 @@ class _RadioStepState extends State<_RadioStep> {
           obscureText: false,
           decoration: InputDecoration(
             labelText: 'PIN (6 digits)',
-            helperText: r == RemoteRadioId.meshtastic
+            helperText: isMt
                 ? 'Meshtastic app › Settings › Bluetooth › Fixed PIN (default 123456)'
                 : 'The MeshCore companion\'s BLE PIN (default 123456)',
             errorText: _pin.text.isEmpty || isValidPin(_pin.text)

@@ -11,6 +11,11 @@ If you change a rule, change it here first, then in every implementation, and ad
 | ESP32 sketch | `esp32/meshbridge_esp32/meshbridge_esp32.ino`: `onMeshCoreChannelText`, `onMeshtasticPacket`, `shouldDrop`, `sanitize` |
 | Phone app | `mobile/lib/` (see `mobile/README.md`, "How it works") |
 
+Two modes use the same rules: **MeshCore ⇄ Meshtastic** (the default, described below) and
+**Meshtastic ⇄ Meshtastic** (two Meshtastic radios "A" and "B" on meshes that can't hear each
+other; see [section 9](#9-meshtastic-to-meshtastic-mode)). The wired ESP32 sketch has only the
+first.
+
 ## 1. What is eligible
 
 A message is relayed only if **all** of these are true:
@@ -115,3 +120,25 @@ different, or the bridge refuses to start.
 
 - Message text is not logged unless `log_messages = true` (Python) or a debug build (ESP32).
 - Nothing is stored between restarts except the configuration.
+
+## 9. Meshtastic-to-Meshtastic mode
+
+Python: `[bridge] mode = "meshtastic-meshtastic"`; bridge board: `mode mt-mt` (or
+`BRIDGE_MODE MODE_MT_MT`); phone app: *Meshtastic ⇄ Meshtastic*. Everything above applies, with
+these differences:
+
+| | MeshCore ⇄ Meshtastic | Meshtastic ⇄ Meshtastic |
+|---|---|---|
+| Radios | MeshCore + Meshtastic | Meshtastic A + Meshtastic B |
+| Eligible packets | as above | Meshtastic rules (text, broadcast) on **both** radios |
+| Own radio (rule 1.3) | MeshCore name / Meshtastic node number | the node number of **either** radio, on both sides |
+| Tag into the other mesh | `[MC]` (into Meshtastic), `[MT]` (into MeshCore) | `[MTA]` (from A, into B), `[MTB]` (from B, into A) |
+| Tags that cause a drop (rule 2.2) | every bridge tag: `[MC]`, `[MT]`, `[MTA]`, `[MTB]` (and `tag`) | the same |
+| Dedupe key (rule 2.4) | source mesh + sender + text | `mt` + sender node number + text, **shared by both radios**: one node heard on both meshes (where they overlap) is relayed once and not copied back |
+| Length budget | per destination (above) | `max_bytes_meshtastic` both ways |
+| Send gap | 3 s MeshCore / 2 s Meshtastic | `send_gap_meshtastic` on each radio |
+| Channel pairs | `meshcore`, `meshtastic` | Python: `meshtastic` (A), `meshtastic_b` (B), directions `a_to_b` / `b_to_a`. Firmware and app store B's slot where the MeshCore slot goes (0-7) and A's in the Meshtastic place; A → B is `mt2mc` (`a2b`), B → A is `mc2mt` (`b2a`) |
+| Same mesh twice | – | Python refuses to start when both radios have the same region, preset (or modem settings), frequency slot, frequency override and primary channel name |
+
+Text that already crossed any meshbridge is never relayed again, in either mode, so a chain of
+bridges (e.g. MeshCore → LongFast → LongTurbo) carries a message one hop only.

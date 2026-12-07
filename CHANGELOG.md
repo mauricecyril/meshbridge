@@ -4,6 +4,20 @@ All notable changes. The project is pre-1.0: settings and behaviour may still ch
 
 ## Unreleased
 
+### Added
+- **Meshtastic-to-Meshtastic mode**: bridge two Meshtastic meshes that can't hear each other
+  (e.g. LongFast and LongTurbo, or two frequency slots) with two Meshtastic radios, A and B.
+  Pi/Linux: `[bridge] mode = "meshtastic-meshtastic"` with `[meshtastic]` (A) and
+  `[meshtastic_b]` (B); refuses to start if both radios are on the same preset and slot.
+  Bridge board (ESP32 / nRF52840): `mode mt-mt` command, `BRIDGE_MODE` in `config.h`, `mode=`
+  in the `hello` line; saved settings from older firmware are converted on update. Phone app:
+  *What to bridge* on the home screen, a new step 3 in the bridge board's guided setup, and a
+  *Switch* on the bridge board screen. Relayed text carries `[MTA]` / `[MTB]`; packets from
+  either bridge radio are ignored on both sides, and one sender's text heard on both meshes is
+  relayed once. Every bridge tag now stops a relay in both modes. Guide:
+  [docs/meshtastic-to-meshtastic.md](docs/meshtastic-to-meshtastic.md). The wired ESP32 sketch
+  stays MeshCore-Meshtastic only.
+
 ### Security and stability
 - Bluetooth bridge: failed phone pairings are counted in flash; after 3, a random passkey is
   replaced and a fixed one stops accepting new phones until the pair button or console reopens

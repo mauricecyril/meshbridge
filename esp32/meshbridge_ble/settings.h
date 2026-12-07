@@ -18,9 +18,27 @@
 #include <stdlib.h>
 #include "bridge_logic.h"
 
+// What the bridge connects:
+//   MODE_MC_MT  a MeshCore radio and a Meshtastic radio (the default)
+//   MODE_MT_MT  two Meshtastic radios on meshes that cannot hear each other,
+//               e.g. one on the LongFast preset and one on LongTurbo.
+enum BridgeMode : uint8_t { MODE_MC_MT = 0, MODE_MT_MT = 1 };
+static inline const char *modeName(uint8_t m) { return m == MODE_MT_MT ? "mt-mt" : "mc-mt"; }
+static inline bool parseMode(const char *s, BridgeMode &m) {
+  if (strcmp(s, "mc-mt") == 0) { m = MODE_MC_MT; return true; }
+  if (strcmp(s, "mt-mt") == 0) { m = MODE_MT_MT; return true; }
+  return false;
+}
+
+// The two radio slots. The names stay "mt" and "mc" in the text protocol in
+// both modes; in MODE_MT_MT the "mc" slot holds the second Meshtastic radio
+// (radio B), and "a" / "b" are accepted for the slots on input.
 enum RadioId : uint8_t { RADIO_MT = 0, RADIO_MC = 1 };
 static inline const char *radioTag(RadioId r) { return r == RADIO_MT ? "mt" : "mc"; }
-static inline const char *radioName(RadioId r) { return r == RADIO_MT ? "Meshtastic" : "MeshCore"; }
+static inline const char *radioName(RadioId r, uint8_t mode = MODE_MC_MT) {
+  if (mode == MODE_MT_MT) return r == RADIO_MT ? "Meshtastic A" : "Meshtastic B";
+  return r == RADIO_MT ? "Meshtastic" : "MeshCore";
+}
 
 static const uint32_t NO_PIN = 0xFFFFFFFF;
 
@@ -29,14 +47,26 @@ struct RadioSettings {
   uint32_t pin;     // 0..999999, or NO_PIN: none stored
 };
 
+// Layout version 1 (firmware 0.2.0 and earlier): read once after an update
+// and turned into the current layout, so nothing has to be set up again.
+struct SettingsV1 {
+  uint16_t version;
+  RadioSettings radio[2];
+  PairTable pairs;
+  uint32_t controlPasskey;
+  uint32_t compiledHash;
+};
+
 struct Settings {
   uint16_t version;          // layout version of this struct in flash
   RadioSettings radio[2];    // indexed by RadioId
-  PairTable pairs;
+  PairTable pairs;           // in MODE_MT_MT: .mt = radio A's slot, .mc = radio B's slot (0-7)
   uint32_t controlPasskey;   // passkey the phone types to pair with the bridge (NO_PIN until chosen)
   uint32_t compiledHash;     // hash of the config.h defaults these were based on
+  uint8_t mode;              // BridgeMode
+  uint8_t reserved[3];       // zero
 };
-static const uint16_t SETTINGS_VERSION = 1;
+static const uint16_t SETTINGS_VERSION = 2;
 
 // ---------------------------------------------------------------------------
 // Input checks (all text from the console or the phone goes through these)
@@ -104,18 +134,25 @@ static inline uint32_t randomPasskey(Rng rnd) {
 // someone with the USB console or the pair button opens pairing again.
 static const uint8_t PAIRING_MAX_FAILURES = 3;
 
+// "a" and "b" name the slots in Meshtastic-to-Meshtastic mode (A = "mt", B = "mc").
 static inline bool parseRadio(const char *s, RadioId &r) {
-  if (strcmp(s, "mt") == 0) { r = RADIO_MT; return true; }
-  if (strcmp(s, "mc") == 0) { r = RADIO_MC; return true; }
+  if (strcmp(s, "mt") == 0 || strcmp(s, "a") == 0) { r = RADIO_MT; return true; }
+  if (strcmp(s, "mc") == 0 || strcmp(s, "b") == 0) { r = RADIO_MC; return true; }
   return false;
 }
 
+// a2b / b2a are the Meshtastic-to-Meshtastic names: A sits in the "mt"
+// slot and B in the "mc" slot, so A -> B is stored as mt2mc.
 static inline bool parseDirection(const char *s, Direction &d) {
   if (strcmp(s, "both") == 0) { d = DIR_BOTH; return true; }
-  if (strcmp(s, "mc2mt") == 0) { d = DIR_MC_TO_MT; return true; }
-  if (strcmp(s, "mt2mc") == 0) { d = DIR_MT_TO_MC; return true; }
+  if (strcmp(s, "mc2mt") == 0 || strcmp(s, "b2a") == 0) { d = DIR_MC_TO_MT; return true; }
+  if (strcmp(s, "mt2mc") == 0 || strcmp(s, "a2b") == 0) { d = DIR_MT_TO_MC; return true; }
   return false;
 }
+
+// Highest channel slot of the radio in the "mc" slot: MeshCore has 40,
+// a second Meshtastic radio 8.
+static inline uint8_t slotMaxMc(uint8_t mode) { return mode == MODE_MT_MT ? MT_MAX_SLOT : MC_MAX_SLOT; }
 
 // Small non-negative integer with an upper bound (channel slots, seconds).
 static inline bool parseSmall(const char *s, uint32_t maxValue, uint32_t &v) {
@@ -156,7 +193,9 @@ static inline int tokenize(char *line, char *argv[], int maxWords) {
 // ---------------------------------------------------------------------------
 
 static inline bool settingsValid(const Settings &s) {
-  if (s.version != SETTINGS_VERSION || !s.pairs.valid()) return false;
+  if (s.version != SETTINGS_VERSION || !s.pairs.valid() || s.mode > MODE_MT_MT) return false;
+  for (uint8_t i = 0; i < s.pairs.n; i++)
+    if (s.pairs.p[i].mc > slotMaxMc(s.mode)) return false;
   for (const auto &r : s.radio) {
     if (memchr(r.addr, 0, sizeof(r.addr)) == nullptr) return false;  // must be terminated
     char tmp[18];
@@ -177,7 +216,24 @@ static inline uint32_t settingsHash(const Settings &s) {
   h = fnvAdd(h, (const char *)&s.pairs.n, 1);
   for (uint8_t i = 0; i < s.pairs.n; i++) h = fnvAdd(h, (const char *)&s.pairs.p[i], sizeof(ChannelPair));
   h = fnvAdd(h, (const char *)&s.controlPasskey, sizeof(s.controlPasskey));
+  // Only a non-default mode changes the hash, so settings saved by older
+  // firmware (which had no mode) still match an unchanged config.h.
+  if (s.mode != MODE_MC_MT) h = fnvAdd(h, (const char *)&s.mode, 1);
   return h;
+}
+
+// Settings saved by firmware with layout version 1 -> current layout.
+// False if they are not valid version-1 settings.
+static inline bool settingsFromV1(const SettingsV1 &old, Settings &s) {
+  if (old.version != 1) return false;
+  memset(&s, 0, sizeof(s));
+  s.version = SETTINGS_VERSION;
+  memcpy(s.radio, old.radio, sizeof(s.radio));
+  s.pairs = old.pairs;
+  s.controlPasskey = old.controlPasskey;
+  s.compiledHash = old.compiledHash;
+  s.mode = MODE_MC_MT;
+  return settingsValid(s);
 }
 
 // Builds settings from compile-time values. Returns false (with a reason)
@@ -185,10 +241,12 @@ static inline uint32_t settingsHash(const Settings &s) {
 // reported on the console instead of silently ignored.
 static inline bool settingsFromDefaults(Settings &s, const char *mtAddr, long mtPin, const char *mcAddr,
                                         long mcPin, const ChannelPair *pairs, size_t nPairs,
-                                        long passkey, const char **why) {
+                                        long passkey, const char **why, int mode = MODE_MC_MT) {
   memset(&s, 0, sizeof(s));
   s.version = SETTINGS_VERSION;
   *why = nullptr;
+  if (mode == MODE_MT_MT) s.mode = MODE_MT_MT;
+  else if (mode != MODE_MC_MT) *why = "BRIDGE_MODE in config.h must be MODE_MC_MT or MODE_MT_MT";
   const char *addrs[2] = {mtAddr, mcAddr};
   long pins[2] = {mtPin, mcPin};
   for (int i = 0; i < 2; i++) {
@@ -198,7 +256,7 @@ static inline bool settingsFromDefaults(Settings &s, const char *mtAddr, long mt
     else { s.radio[i].pin = NO_PIN; *why = "radio PIN in config.h must be 6 digits"; }
   }
   for (size_t i = 0; i < nPairs; i++)
-    if (!s.pairs.add(pairs[i])) *why = "bad or too many channel pairs in config.h";
+    if (pairs[i].mc > slotMaxMc(s.mode) || !s.pairs.add(pairs[i])) *why = "bad or too many channel pairs in config.h";
   // Negative = "pick a random passkey on first boot" (kept as NO_PIN here).
   if (passkey < 0) s.controlPasskey = NO_PIN;
   else if (passkey <= 999999 && !weakPasskey((uint32_t)passkey)) s.controlPasskey = (uint32_t)passkey;

@@ -23,7 +23,7 @@ class MeshtasticLink extends RadioLink {
   /// radio stored while no phone was connected.
   void Function(MtText msg, bool backlog)? onText;
 
-  MeshtasticLink({required super.ble, required super.log}) : super(label: 'Meshtastic');
+  MeshtasticLink({required super.ble, required super.log, super.label = 'Meshtastic'});
 
   @override
   String get serviceUuid => MeshtasticUuids.service;

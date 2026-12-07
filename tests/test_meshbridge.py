@@ -547,3 +547,234 @@ def test_ble_connect_uses_ble_apis(monkeypatch):
     from pubsub import pub
     pub.unsubAll()
     assert calls == {"mc": ("AA:BB:CC:DD:EE:FF", "123456"), "mt": "Meshtastic_1a2b"}
+
+
+# ------------------------------------------------------------------ Meshtastic-to-Meshtastic mode
+
+def write_cfg(tmp_path, text):
+    p = tmp_path / "c.toml"
+    p.write_text(text)
+    return mb.load_config(str(p))
+
+
+def test_mt_mt_config_defaults(tmp_path):
+    cfg = write_cfg(tmp_path, '[bridge]\nmode = "meshtastic-meshtastic"\n')
+    assert cfg["channels"] == [{"meshtastic": 0, "meshtastic_b": 0, "direction": "both"}]
+    assert cfg["bridge"]["tag_from_meshtastic_a"] == "[MTA]"
+    assert cfg["bridge"]["tag_from_meshtastic_b"] == "[MTB]"
+    assert mb.DEFAULTS["channels"] == [{"meshcore": 0, "meshtastic": 0, "direction": "both"}]
+
+
+@pytest.mark.parametrize("text", [
+    '[bridge]\nmode = "meshtastic-meshcore-meshtastic"\n',                               # unknown mode
+    '[bridge]\nmode = "meshtastic-meshtastic"\n[[channels]]\nmeshcore = 0\nmeshtastic = 0\n',  # wrong keys
+    '[bridge]\nmode = "meshtastic-meshtastic"\n[[channels]]\nmeshtastic = 0\nmeshtastic_b = 8\n',
+    '[bridge]\nmode = "meshtastic-meshtastic"\n[[channels]]\nmeshtastic = 0\nmeshtastic_b = 0\n'
+    'direction = "mc_to_mt"\n',                                                           # other mode's direction
+    '[bridge]\nmode = "meshtastic-meshtastic"\ntag_from_meshtastic_a = "[X]"\ntag_from_meshtastic_b = "[X]"\n',
+    '[bridge]\nmode = "meshtastic-meshtastic"\ntag_from_meshtastic_b = ""\n',
+    '[bridge]\nmode = "meshtastic-meshtastic"\n[meshtastic_b]\ntransport = "ble"\n',      # BLE without address
+])
+def test_mt_mt_config_rejects(tmp_path, text):
+    with pytest.raises(SystemExit):
+        write_cfg(tmp_path, text)
+
+
+def test_mc_mode_ignores_meshtastic_b_section(tmp_path):
+    # [meshtastic_b] is only read in Meshtastic-to-Meshtastic mode.
+    cfg = write_cfg(tmp_path, '[meshtastic_b]\ntransport = "ble"\n')
+    assert cfg["bridge"]["mode"] == "meshcore-meshtastic"
+
+
+class FakeIfaceMT:
+    """A Meshtastic interface with its own node list (each radio knows the
+    nodes of its own mesh)."""
+
+    def __init__(self, num, nodes):
+        self.num = num
+        self.nodes = nodes
+
+
+def make_mt_mt_bridge(**bridge_over):
+    cfg = mb.load_config(None)
+    cfg["bridge"].update(mode="meshtastic-meshtastic", **bridge_over)
+    cfg["channels"] = [{"meshtastic": 0, "meshtastic_b": 0, "direction": "both"},
+                       {"meshtastic": 1, "meshtastic_b": 3, "direction": "a_to_b"}]
+    b = mb.Bridge(cfg)
+    b.mt = FakeIfaceMT(0x1111, {"!abcd": {"user": {"shortName": "ABCD"}}})
+    b.mt_b = FakeIfaceMT(0x2222, {"!abcd": {"user": {"shortName": "ABCD"}}})
+    b.mt_my_num, b.mt_b_my_num = 0x1111, 0x2222
+    return b
+
+
+def test_mt_mt_relays_both_ways_with_side_tags():
+    async def go():
+        b = make_mt_mt_bridge()
+        b.loop = asyncio.get_running_loop()
+        b.on_mt_text(mt_packet("hello from A"), b.mt)
+        b.on_mt_text(mt_packet("hello from B", frm=0xBEEF), b.mt_b)
+        b.on_mt_text(mt_packet("A ch1", ch=1), b.mt)        # a_to_b only: A ch1 -> B ch3
+        b.on_mt_text(mt_packet("B ch3", ch=3, frm=0xBEEF), b.mt_b)  # not bridged back
+        await asyncio.sleep(0.05)
+        return drain(b.to_mt_b), drain(b.to_mt), drain(b.to_mc)
+    to_b, to_a, to_mc = run(go())
+    assert to_b == [(0, "[MTA] ABCD: hello from A"), (3, "[MTA] ABCD: A ch1")]
+    assert to_a == [(0, "[MTB] ABCD: hello from B")]
+    assert to_mc == []
+
+
+def test_mt_mt_loop_and_echo_protection():
+    async def go():
+        b = make_mt_mt_bridge()
+        b.loop = asyncio.get_running_loop()
+        b.on_mt_text(mt_packet("from bridge A", frm=0x1111), b.mt)    # our radio A
+        b.on_mt_text(mt_packet("from bridge B", frm=0x2222), b.mt)    # radio B heard on A
+        b.on_mt_text(mt_packet("from bridge A", frm=0x1111), b.mt_b)  # radio A heard on B
+        b.on_mt_text(mt_packet("[MTA] ABCD: hi"), b.mt_b)            # our relay heard back on B
+        b.on_mt_text(mt_packet("[MTB] Zed: hi"), b.mt)               # another bridge's relay
+        b.on_mt_text(mt_packet("[MC] Al: hi"), b.mt)                 # a MeshCore bridge's relay
+        b.on_mt_text(mt_packet("dm", to="!1111"), b.mt)              # direct message
+        b.on_mt_text(mt_packet("stranger"), FakeIfaceMT(5, {}))       # not one of our radios
+        await asyncio.sleep(0.05)
+        return drain(b.to_mt_b), drain(b.to_mt)
+    assert run(go()) == ([], [])
+
+
+def test_mt_mt_same_node_heard_on_both_meshes_is_relayed_once():
+    # Where the two meshes overlap, one message can reach both radios: it is
+    # relayed the first time and not copied back the other way.
+    async def go():
+        b = make_mt_mt_bridge()
+        b.loop = asyncio.get_running_loop()
+        b.on_mt_text(mt_packet("overlap"), b.mt)
+        await asyncio.sleep(0.02)
+        b.on_mt_text(mt_packet("overlap"), b.mt_b)
+        await asyncio.sleep(0.05)
+        return drain(b.to_mt_b), drain(b.to_mt)
+    assert run(go()) == ([(0, "[MTA] ABCD: overlap")], [])
+
+
+def test_mt_mt_rate_limit_and_long_split():
+    async def go():
+        b = make_mt_mt_bridge(sender_limit_per_min=2, max_bytes_meshtastic=60)
+        b.loop = asyncio.get_running_loop()
+        for i in range(4):
+            b.on_mt_text(mt_packet(f"msg {i} " + "word " * 20), b.mt)
+        await asyncio.sleep(0.05)
+        return drain(b.to_mt_b)
+    out = run(go())
+    assert all(len(t.encode()) <= 60 and t.startswith("[MTA] ABCD: ") for _, t in out)
+    assert sum(1 for _, t in out if "(1/" in t) == 2  # only two messages got through
+
+
+def test_mt_mt_port_detection(monkeypatch):
+    cfg = mb.load_config(None)
+    cfg["bridge"]["mode"] = "meshtastic-meshtastic"
+    cfg["channels"] = [{"meshtastic": 0, "meshtastic_b": 0, "direction": "both"}]
+    monkeypatch.setattr(mb, "list_serial_ports", lambda: ["/dev/ttyACM0", "/dev/ttyUSB0"])
+    assert mb.Bridge(cfg).detect_ports_mt_mt() == ("/dev/ttyACM0", "/dev/ttyUSB0")
+    cfg["meshtastic_b"]["port"] = "/dev/ttyACM0"
+    assert mb.Bridge(cfg).detect_ports_mt_mt() == ("/dev/ttyUSB0", "/dev/ttyACM0")
+    cfg["meshtastic"].update(transport="ble", ble_address="Meshtastic_1a2b")
+    cfg["meshtastic_b"]["port"] = "auto"
+    assert mb.Bridge(cfg).detect_ports_mt_mt() == ("", "/dev/ttyACM0")
+    monkeypatch.setattr(mb, "list_serial_ports", lambda: [])
+    with pytest.raises(RuntimeError):
+        mb.Bridge(cfg).detect_ports_mt_mt()
+
+
+def _lora_iface(preset, slot=0, name=""):
+    lora = types.SimpleNamespace(region=3, use_preset=True, modem_preset=preset, bandwidth=0, spread_factor=0,
+                                 coding_rate=0, channel_num=slot, override_frequency=0.0)
+    ch0 = types.SimpleNamespace(settings=types.SimpleNamespace(name=name))
+    return types.SimpleNamespace(localNode=types.SimpleNamespace(
+        localConfig=types.SimpleNamespace(lora=lora), channels=[ch0]))
+
+
+def test_lora_signature_tells_meshes_apart():
+    long_fast, long_turbo = 0, 9
+    assert mb.lora_signature(_lora_iface(long_fast)) == mb.lora_signature(_lora_iface(long_fast))
+    assert mb.lora_signature(_lora_iface(long_fast)) != mb.lora_signature(_lora_iface(long_turbo))
+    assert mb.lora_signature(_lora_iface(long_fast)) != mb.lora_signature(_lora_iface(long_fast, slot=20))
+    assert mb.lora_signature(_lora_iface(long_fast)) != mb.lora_signature(_lora_iface(long_fast, name="Club"))
+    assert mb.lora_signature(object()) is None
+    assert "LONG_FAST" in mb.describe_lora(_lora_iface(long_fast))
+
+
+def test_mt_mt_full_run_with_fake_radios(monkeypatch):
+    """Bridge.run() in Meshtastic-to-Meshtastic mode against two fake serial
+    radios: one message each way through the real pubsub topic, then an unplug."""
+    import meshtastic.serial_interface
+    from pubsub import pub
+    import threading
+
+    class FakeIface:
+        def __init__(self, devPath=None):
+            self.port = devPath
+            num = 0x1111 if devPath == "/dev/fakeA" else 0x2222
+            self.num = num
+            self.nodes = {"!abcd": {"user": {"shortName": "ABCD"}}}
+            self.isConnected = threading.Event()
+            self.isConnected.set()
+            self.sent = []
+            preset = 0 if devPath == "/dev/fakeA" else 9  # LongFast / LongTurbo
+            self.localNode = _lora_iface(preset).localNode
+
+        def getMyNodeInfo(self):
+            return {"num": self.num, "user": {"longName": "Bridge"}}
+
+        def sendText(self, text, channelIndex=0, wantAck=False):
+            self.sent.append((channelIndex, text))
+
+        def sendHeartbeat(self):
+            pass
+
+        def close(self):
+            pass
+
+    radios = {}
+
+    def make_iface(devPath=None):
+        radios[devPath] = FakeIface(devPath)
+        return radios[devPath]
+
+    monkeypatch.setattr(meshtastic.serial_interface, "SerialInterface", make_iface)
+    monkeypatch.setattr(mb.os.path, "exists", lambda p: True)
+    cfg = mb.load_config(None)
+    cfg["bridge"].update(mode="meshtastic-meshtastic", send_gap_meshtastic=0.01)
+    cfg["channels"] = [{"meshtastic": 0, "meshtastic_b": 0, "direction": "both"}]
+    cfg["meshtastic"]["port"] = "/dev/fakeA"
+    cfg["meshtastic_b"]["port"] = "/dev/fakeB"
+
+    def packet(text, frm=0xABCD):
+        return {"from": frm, "fromId": "!abcd", "to": 0xFFFFFFFF, "toId": "^all", "decoded": {"text": text}}
+
+    async def go():
+        b = mb.Bridge(cfg)
+        task = asyncio.create_task(b.run())
+        for _ in range(100):
+            await asyncio.sleep(0.02)
+            if b.mt_b is not None:
+                break
+        pub.sendMessage("meshtastic.receive.text", packet=packet("hi from LongFast"), interface=radios["/dev/fakeA"])
+        pub.sendMessage("meshtastic.receive.text", packet=packet("hi from LongTurbo", frm=0xBEEF),
+                        interface=radios["/dev/fakeB"])
+        await asyncio.sleep(0.3)
+        pub.sendMessage("meshtastic.connection.lost", interface=radios["/dev/fakeB"])
+        code = await asyncio.wait_for(task, 5)
+        pub.unsubAll()
+        return code
+
+    code = run(go())
+    assert radios["/dev/fakeB"].sent == [(0, "[MTA] ABCD: hi from LongFast")]
+    assert radios["/dev/fakeA"].sent == [(0, "[MTB] ABCD: hi from LongTurbo")]
+    assert code == 1
+
+
+def test_mt_mt_refuses_two_radios_on_the_same_mesh(monkeypatch):
+    b = make_mt_mt_bridge()
+    b.mt, b.mt_b = _lora_iface(0), _lora_iface(0)
+    with pytest.raises(RuntimeError, match="same mesh"):
+        b.check_different_meshes()
+    b.mt_b = _lora_iface(9)
+    b.check_different_meshes()

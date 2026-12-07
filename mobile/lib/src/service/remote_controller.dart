@@ -97,6 +97,31 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
 
   bool get connected => link.isReady;
 
+  /// What the connected bridge connects (MeshCore-Meshtastic for older
+  /// firmware that does not say).
+  BridgeMode get mode => hello?.mode ?? BridgeMode.meshcoreMeshtastic;
+
+  /// True if the bridge's firmware can switch modes (has the "mode" command).
+  bool get supportsModes => hello?.mode != null;
+
+  /// A radio slot's name in the bridge's current mode.
+  String radioLabel(RemoteRadioId r) => r.labelIn(mode);
+
+  /// True after [setMode] until the bridge is back with the new mode.
+  bool switchingMode = false;
+
+  /// Radios found by the bridge's scan that fit slot [r] in the current
+  /// mode, strongest first. In Meshtastic-to-Meshtastic mode both slots take
+  /// Meshtastic radios, so the one already chosen for the other slot is left
+  /// out.
+  List<RemoteFound> candidatesFor(RemoteRadioId r) {
+    final kind = r.isMeshtasticIn(mode) ? RemoteRadioId.meshtastic : RemoteRadioId.meshcore;
+    final other = radios[r == RemoteRadioId.meshtastic ? RemoteRadioId.meshcore : RemoteRadioId.meshtastic]?.address;
+    return _strongestFirst(found.values.where((f) => f.kind == kind && f.address != other));
+  }
+
+  static List<RemoteFound> _strongestFirst(Iterable<RemoteFound> l) => l.toList()..sort((a, b) => b.rssi.compareTo(a.rssi));
+
   /// True if the bridge speaks a newer protocol than this app knows.
   bool get protocolMismatch => hello != null && hello!.protocol != remoteProtocolVersion;
 
@@ -234,6 +259,20 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
 
   Future<bool> reconnectRadios() => _send(RemoteCommand.reconnect());
 
+  /// Switches the bridge to [m]. The bridge restarts (the app reconnects by
+  /// itself) with the second radio forgotten and channel pairs reset.
+  Future<bool> setMode(BridgeMode m) async {
+    if (m == mode || !supportsModes) return true;
+    switchingMode = true;
+    notifyListeners();
+    final ok = await _send(RemoteCommand.setMode(m));
+    if (!ok) {
+      switchingMode = false;
+      notifyListeners();
+    }
+    return ok;
+  }
+
   Future<bool> openPairingWindow() => _send(RemoteCommand.openPairing());
 
   /// The screen calls this once it has shown [pinRequest] (or the user
@@ -266,7 +305,11 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
           _log('Confirmed the bridge\'s new firmware (${hello?.firmware ?? '?'})');
         }
       case RemoteHello():
+        if (hello?.mode != null && line.mode != null && hello!.mode != line.mode) {
+          _log('Bridge now bridges ${line.mode!.meshtasticName} with ${line.mode!.otherName}');
+        }
         hello = line;
+        switchingMode = false;
         if (line.otaMode != OtaMode.none && !otaKeyKnown) {
           unawaited(_send(RemoteCommand.otaKey()));
         }
@@ -280,7 +323,7 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
         final before = radios[status.radio];
         radios[status.radio] = status;
         if (before?.state != status.state) {
-          _log('${status.radio.label}: ${status.state.label}');
+          _log('${radioLabel(status.radio)}: ${status.state.label}');
         }
         if (status.state == RemoteRadioState.ready || status.address == null) {
           lastFailure.remove(status.radio);
@@ -303,7 +346,7 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
         scanning = false;
       case RemotePinNeeded(:final radio):
         pinRequest = radio;
-        _log('${radio.label} radio asks for its pairing PIN');
+        _log('${radioLabel(radio)} radio asks for its pairing PIN');
       case RemoteOk(:final command, :final details):
         if (command == 'ota' && updating) return;
         if (command == 'test') {
@@ -317,9 +360,10 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
       case RemoteFailure(:final radio):
         lastFailure[radio] = line;
         if (pinRequest == radio) pinRequest = null; // the attempt is over
-        _log('${radio.label}: ${FailureHelp.forCode(line.code, radio).title}');
+        _log('${radioLabel(radio)}: ${FailureHelp.forCode(line.code, radio, mode).title}');
       case RemoteError(:final command, :final message):
         lastError = message;
+        if (command == 'mode') switchingMode = false;
         _log('Bridge refused "$command": $message');
       case RemoteLog(:final text):
         if (text.isNotEmpty) _log(text);

@@ -78,8 +78,10 @@ extern const char *g_bootReason;     // why the bridge last started: power_on, p
 uint32_t meshcoreClock();  // unix time from the MeshCore radio, 0 if unknown
 
 // Relay entry points, called by the radio links on the loop task.
+// `heardBy` is the slot of the Meshtastic radio that heard the packet
+// (RADIO_MC only in Meshtastic-to-Meshtastic mode: radio B).
 void relayFromMeshCore(const McChannelMsg &m, const char *selfName);
-void relayFromMeshtastic(const MtEvent &ev, uint32_t myNodeNum, const char *senderName);
+void relayFromMeshtastic(RadioId heardBy, const MtEvent &ev, const char *senderName);
 
 // Counters shown by "status".
 struct Stats { uint32_t toMt, toMc, dropped, eventsLost; };
@@ -99,6 +101,8 @@ void radioStatusLine(RadioId r, uint8_t sinks);
 bool radioSend(RadioId r, uint8_t channel, const char *text);
 void startUserScan(uint32_t seconds);
 bool isRadioAddress(const char *addr);   // true for either configured radio
+bool isOwnMeshtasticNode(uint32_t num);  // node number of one of our Meshtastic radios
+uint8_t radiosMode();                    // the BridgeMode the radios were started in
 
 // ---------------------------------------------------------------------------
 // Control: phone service and serial console (control.cpp)

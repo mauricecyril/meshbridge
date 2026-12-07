@@ -221,6 +221,10 @@ class FakeEsp32Bridge extends FakeRadio {
   String mcState = 'off';
   final List<String> pairs = ['0 0 both'];
 
+  /// The bridge mode word ("mc-mt" / "mt-mt"), or null for older firmware
+  /// that has no modes.
+  String? mode;
+
   /// How the next `pair` goes.
   FakePairOutcome pairOutcome = FakePairOutcome.ready;
 
@@ -232,7 +236,7 @@ class FakeEsp32Bridge extends FakeRadio {
     final mt = tag == 'mt';
     final addr = mt ? mtAddr : mcAddr;
     final pin = (mt ? mtPin : mcPin) ? 'set' : 'none';
-    final name = addr == '-' ? '-' : (mt ? 'Meshtastic_ab12' : 'MeshCore-Base');
+    final name = addr == '-' ? '-' : (mt ? 'Meshtastic_ab12' : (mode == 'mt-mt' ? 'Meshtastic_cd34' : 'MeshCore-Base'));
     final wait = state == 'pin' ? 1 : 0;
     return 'radio $tag ${state == 'pin' ? 'pairing' : state} addr=$addr pin=$pin name=$name pin_wait=$wait';
   }
@@ -264,7 +268,7 @@ class FakeEsp32Bridge extends FakeRadio {
     final w = line.split(' ');
     switch (w[0]) {
       case 'status':
-        say('hello meshbridge-ble proto=1 fw=0.1.0 hw=nrf52840');
+        say('hello meshbridge-ble proto=1 fw=0.1.0 hw=nrf52840${mode != null ? ' mode=$mode' : ''}');
         say('radio mt ready addr=$mtAddr pin=${mtPin ? 'set' : 'none'} name=Meshtastic_ab12 pin_wait=0');
         say(_radioLine('mc', mcState));
         for (final p in pairs) {
@@ -276,6 +280,7 @@ class FakeEsp32Bridge extends FakeRadio {
         say('scan started ${w[1]}s');
         say('found aa:bb:cc:dd:ee:01 mt -60 Meshtastic_ab12');
         say('found aa:bb:cc:dd:ee:02 mc -70 MeshCore-Base');
+        if (mode == 'mt-mt') say('found aa:bb:cc:dd:ee:03 mt -65 Meshtastic_cd34');
         say('scan done');
       case 'radio':
         final addr = w[2] == 'none' ? '-' : w[2];
@@ -313,6 +318,19 @@ class FakeEsp32Bridge extends FakeRadio {
           say('chan $p');
         }
         say('chan-end ${pairs.length}');
+      case 'mode' when mode != null && w.length > 1:
+        if (w[1] != mode) {
+          // Like the firmware: forget the second radio, reset pairs, restart.
+          mode = w[1];
+          mcAddr = '-';
+          mcPin = false;
+          mcState = 'off';
+          pairs
+            ..clear()
+            ..add('0 0 both');
+        }
+        say('ok mode $mode');
+        onWrite(c, Uint8List.fromList(utf8.encode('status'))); // back after the restart
       default:
         say('err ${w[0]} unknown command (try help)');
     }

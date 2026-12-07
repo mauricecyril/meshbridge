@@ -75,26 +75,39 @@ class HomePage extends StatelessWidget {
                       Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const UsbFlashPage())),
                 ),
               ),
+              _ModeCard(controller: c),
               _RadioCard(
-                title: 'Meshtastic radio',
+                title: c.mode.twoMeshtastic ? 'Meshtastic radio A (e.g. LongFast)' : 'Meshtastic radio',
                 radio: c.meshtasticRadio,
                 link: c.meshtastic,
                 enabled: !c.running,
                 onChoose: () async {
-                  final r = await _pick(context, 'Meshtastic', MeshtasticUuids.service, const []);
+                  final r = await _pick(context, c.mode.meshtasticName, MeshtasticUuids.service, const []);
                   if (r != null) await c.setMeshtasticRadio(r);
                 },
               ),
-              _RadioCard(
-                title: 'MeshCore radio (BLE companion)',
-                radio: c.meshcoreRadio,
-                link: c.meshcore,
-                enabled: !c.running,
-                onChoose: () async {
-                  final r = await _pick(context, 'MeshCore', MeshCoreUuids.service, const ['MeshCore']);
-                  if (r != null) await c.setMeshcoreRadio(r);
-                },
-              ),
+              if (c.mode.twoMeshtastic)
+                _RadioCard(
+                  title: 'Meshtastic radio B (e.g. LongTurbo)',
+                  radio: c.meshtasticBRadio,
+                  link: c.meshtasticB,
+                  enabled: !c.running,
+                  onChoose: () async {
+                    final r = await _pick(context, 'Meshtastic B', MeshtasticUuids.service, const []);
+                    if (r != null) await c.setMeshtasticBRadio(r);
+                  },
+                )
+              else
+                _RadioCard(
+                  title: 'MeshCore radio (BLE companion)',
+                  radio: c.meshcoreRadio,
+                  link: c.meshcore,
+                  enabled: !c.running,
+                  onChoose: () async {
+                    final r = await _pick(context, 'MeshCore', MeshCoreUuids.service, const ['MeshCore']);
+                    if (r != null) await c.setMeshcoreRadio(r);
+                  },
+                ),
               _ChannelsCard(controller: c),
               const SizedBox(height: 8),
               FilledButton.icon(
@@ -121,8 +134,8 @@ class HomePage extends StatelessWidget {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceAround,
                     children: [
-                      _Stat('To Meshtastic', c.relayedToMeshtastic),
-                      _Stat('To MeshCore', c.relayedToMeshcore),
+                      _Stat('To ${c.mode.meshtasticName}', c.relayedToMeshtastic),
+                      _Stat('To ${c.mode.otherName}', c.relayedToMeshcore),
                       _Stat('Not relayed', c.dropped),
                     ],
                   ),
@@ -216,6 +229,47 @@ class _RadioCard extends StatelessWidget {
   }
 }
 
+/// What this phone bridges: MeshCore with Meshtastic, or two Meshtastic
+/// radios on different presets or frequencies.
+class _ModeCard extends StatelessWidget {
+  final BridgeController controller;
+  const _ModeCard({required this.controller});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('What to bridge', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            SegmentedButton<BridgeMode>(
+              segments: const [
+                ButtonSegment(value: BridgeMode.meshcoreMeshtastic, label: Text('MeshCore ⇄ Meshtastic')),
+                ButtonSegment(value: BridgeMode.meshtasticMeshtastic, label: Text('Meshtastic ⇄ Meshtastic')),
+              ],
+              selected: {c.mode},
+              onSelectionChanged: c.running || c.busy ? null : (v) => c.setMode(v.first),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              c.mode.twoMeshtastic
+                  ? 'Two Meshtastic radios whose meshes can\'t hear each other, for example one set to the LongFast '
+                        'preset and one to LongTurbo (or the same preset on another frequency slot). Set each radio\'s '
+                        'preset in the Meshtastic app first.'
+                  : 'A MeshCore companion radio and a Meshtastic radio.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _ChannelsCard extends StatelessWidget {
   final BridgeController controller;
   const _ChannelsCard({required this.controller});
@@ -229,7 +283,11 @@ class _ChannelsCard extends StatelessWidget {
         children: [
           ListTile(
             title: const Text('Channel pairs'),
-            subtitle: const Text('Slot numbers on each radio (0 = primary / Public)'),
+            subtitle: Text(
+              c.mode.twoMeshtastic
+                  ? 'Slot numbers on each radio (0 = primary channel)'
+                  : 'Slot numbers on each radio (0 = primary / Public)',
+            ),
             trailing: IconButton(
               tooltip: 'Add pair',
               icon: const Icon(Icons.add),
@@ -238,7 +296,7 @@ class _ChannelsCard extends StatelessWidget {
                   : () async {
                       final p = await showDialog<ChannelPair>(
                         context: context,
-                        builder: (_) => const ChannelPairDialog(),
+                        builder: (_) => ChannelPairDialog(mode: c.mode),
                       );
                       if (p != null && !pairs.contains(p)) {
                         await c.updateConfig(c.config.copyWith(channels: [...pairs, p]));
@@ -249,7 +307,7 @@ class _ChannelsCard extends StatelessWidget {
           for (final p in pairs)
             ListTile(
               dense: true,
-              title: Text('MeshCore ${p.meshcore}  ${directionArrow(p.direction)}  Meshtastic ${p.meshtastic}'),
+              title: Text(pairLabel(p, c.mode)),
               trailing: IconButton(
                 tooltip: 'Remove',
                 icon: const Icon(Icons.delete_outline),

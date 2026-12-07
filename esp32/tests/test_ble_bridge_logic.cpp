@@ -320,6 +320,57 @@ static void testSettings() {
 static uint32_t s_fakeRandom = 0;
 static uint32_t fakeRng() { return s_fakeRandom++ * 2654435761u; }
 
+static void testSettingsModes() {
+  // Meshtastic-to-Meshtastic: both slots hold Meshtastic radios, so the
+  // "mc" slot's channel can only be 0-7.
+  const ChannelPair ok[] = {{0, 0, DIR_BOTH}, {3, 1, DIR_MT_TO_MC}};
+  const ChannelPair bad[] = {{12, 0, DIR_BOTH}};
+  Settings s;
+  const char *why;
+  CHECK(settingsFromDefaults(s, "", -1, "", -1, ok, 2, 482913, &why, MODE_MT_MT) && s.mode == MODE_MT_MT);
+  CHECK(settingsValid(s));
+  CHECK(!settingsFromDefaults(s, "", -1, "", -1, bad, 1, 482913, &why, MODE_MT_MT) && why != nullptr);
+  CHECK(s.pairs.n == 0);
+  CHECK(!settingsFromDefaults(s, "", -1, "", -1, ok, 2, 482913, &why, 7) && why != nullptr && s.mode == MODE_MC_MT);
+  // Same pair table is fine for MeshCore (40 slots), and invalid once the mode says Meshtastic.
+  CHECK(settingsFromDefaults(s, "", -1, "", -1, bad, 1, 482913, &why) && settingsValid(s));
+  s.mode = MODE_MT_MT;
+  CHECK(!settingsValid(s));
+  s.mode = 2;
+  CHECK(!settingsValid(s));
+
+  // The default mode does not change the config.h hash (older saved
+  // settings keep matching); the other mode does.
+  Settings a, b;
+  settingsFromDefaults(a, "", -1, "", -1, ok, 2, 482913, &why);
+  settingsFromDefaults(b, "", -1, "", -1, ok, 2, 482913, &why, MODE_MT_MT);
+  CHECK(a.compiledHash != b.compiledHash);
+  SettingsV1 v1;
+  memset(&v1, 0, sizeof(v1));
+  v1.version = 1;
+  memcpy(v1.radio, a.radio, sizeof(v1.radio));
+  v1.pairs = a.pairs;
+  v1.controlPasskey = a.controlPasskey;
+  v1.compiledHash = a.compiledHash;
+  strcpy(v1.radio[RADIO_MC].addr, "aa:bb:cc:dd:ee:02");
+  Settings up;
+  CHECK(settingsFromV1(v1, up) && up.mode == MODE_MC_MT && up.version == SETTINGS_VERSION);
+  CHECK(up.compiledHash == a.compiledHash && !strcmp(up.radio[RADIO_MC].addr, "aa:bb:cc:dd:ee:02"));
+  CHECK(up.pairs.n == 2 && up.controlPasskey == 482913);
+  v1.version = 2;
+  CHECK(!settingsFromV1(v1, up));
+  CHECK(sizeof(SettingsV1) != sizeof(Settings));  // the two layouts are told apart by size
+
+  // Input words for the second Meshtastic radio.
+  RadioId r;
+  Direction d;
+  BridgeMode m;
+  CHECK(parseRadio("a", r) && r == RADIO_MT && parseRadio("b", r) && r == RADIO_MC && !parseRadio("c", r));
+  CHECK(parseDirection("a2b", d) && d == DIR_MT_TO_MC && parseDirection("b2a", d) && d == DIR_MC_TO_MT);
+  CHECK(parseMode("mt-mt", m) && m == MODE_MT_MT && parseMode("mc-mt", m) && m == MODE_MC_MT && !parseMode("mt", m));
+  CHECK(!strcmp(radioName(RADIO_MC, MODE_MT_MT), "Meshtastic B") && !strcmp(radioName(RADIO_MC), "MeshCore"));
+}
+
 static void testPasskeys() {
   CHECK(weakPasskey(0) && weakPasskey(111111) && weakPasskey(999999));
   CHECK(weakPasskey(123456) && weakPasskey(654321) && weakPasskey(12345) && weakPasskey(456789));
@@ -515,6 +566,7 @@ int main() {
   testMeshCore();
   testInputChecks();
   testSettings();
+  testSettingsModes();
   testPasskeys();
   if (failures) {
     std::printf("%d check(s) failed\n", failures);

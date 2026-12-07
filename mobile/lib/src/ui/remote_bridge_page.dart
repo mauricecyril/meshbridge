@@ -58,7 +58,7 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
   Future<void> _askPin(RemoteRadioId r, {bool prompt = false}) async {
     final pin = await showDialog<String>(
       context: context,
-      builder: (_) => PinDialog(radio: r, prompt: prompt),
+      builder: (_) => PinDialog(radio: r, prompt: prompt, mode: c.mode),
     );
     if (pin != null) await c.setPin(r, pin);
   }
@@ -101,7 +101,7 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
     if (picked == null || !mounted) return;
     final pin = await showDialog<String>(
       context: context,
-      builder: (_) => PinDialog(radio: r, optional: true),
+      builder: (_) => PinDialog(radio: r, optional: true, mode: c.mode),
     );
     // null = dialog cancelled; '' = no PIN (radio uses none, or type it later)
     if (pin == null) return;
@@ -136,6 +136,7 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
                   ),
                 ),
               if (ready) ...[
+                _modeCard(context),
                 for (final r in RemoteRadioId.values) _radioCard(context, c.radios[r]!),
                 _pairsCard(context),
                 _statsCard(context),
@@ -261,6 +262,42 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
     );
   }
 
+  /// What the bridge connects, and a way to switch (newer firmware only).
+  Widget _modeCard(BuildContext context) {
+    final m = c.mode;
+    final other = m.twoMeshtastic ? BridgeMode.meshcoreMeshtastic : BridgeMode.meshtasticMeshtastic;
+    return Card(
+      child: ListTile(
+        leading: const Icon(Icons.swap_horiz),
+        title: Text('Bridges ${m.meshtasticName} ⇄ ${m.otherName}'),
+        subtitle: Text(
+          c.switchingMode
+              ? 'Switching; the bridge restarts and the app reconnects…'
+              : c.supportsModes
+              ? (m.twoMeshtastic
+                    ? 'Two Meshtastic radios on different presets or frequencies (e.g. LongFast and LongTurbo).'
+                    : 'A Meshtastic radio and a MeshCore companion radio.')
+              : 'Update the bridge firmware to also bridge two Meshtastic radios.',
+        ),
+        isThreeLine: true,
+        trailing: c.supportsModes && !c.switchingMode
+            ? TextButton(
+                onPressed: () async {
+                  final ok = await _confirm(
+                    context,
+                    'Bridge ${other.meshtasticName} ⇄ ${other.otherName}?',
+                    'The bridge forgets its ${m.otherName} radio, sets the channel pairs back to primary ⇄ primary, '
+                        'and restarts. Then choose the ${other.otherName} radio. The guided setup walks you through it.',
+                  );
+                  if (ok) await c.setMode(other);
+                },
+                child: const Text('Switch'),
+              )
+            : null,
+      ),
+    );
+  }
+
   Widget _radioCard(BuildContext context, RemoteRadioStatus s) {
     final color = switch (s.state) {
       RemoteRadioState.ready => Colors.green,
@@ -277,7 +314,11 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
         children: [
           ListTile(
             leading: Icon(Icons.router, color: color),
-            title: Text(s.radio == RemoteRadioId.meshtastic ? 'Meshtastic radio' : 'MeshCore radio (BLE companion)'),
+            title: Text(
+              c.mode.twoMeshtastic
+                  ? '${c.radioLabel(s.radio)} radio'
+                  : (s.radio == RemoteRadioId.meshtastic ? 'Meshtastic radio' : 'MeshCore radio (BLE companion)'),
+            ),
             subtitle: Text(lines.join('\n')),
             isThreeLine: true,
           ),
@@ -292,6 +333,7 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
               onRetry: () => c.repair(s.radio),
               onChangePin: () => _askPin(s.radio),
               onChooseOther: () => _chooseRadio(s.radio),
+              mode: c.mode,
             ),
           if (s.waitingForPin)
             ListTile(
@@ -314,7 +356,7 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
                   onPressed: () async {
                     final ok = await _confirm(
                       context,
-                      'Forget this ${s.radio.label} radio?',
+                      'Forget this ${c.radioLabel(s.radio)} radio?',
                       'The bridge disconnects from it and forgets its pairing.',
                     );
                     if (ok) await c.forgetRadio(s.radio);
@@ -343,7 +385,7 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
                   : () async {
                       final p = await showDialog<ChannelPair>(
                         context: context,
-                        builder: (_) => const ChannelPairDialog(),
+                        builder: (_) => ChannelPairDialog(mode: c.mode),
                       );
                       if (p != null) await c.addPair(p);
                     },
@@ -353,7 +395,7 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
           for (final p in c.pairs)
             ListTile(
               dense: true,
-              title: Text('MeshCore ${p.meshcore}  ${directionArrow(p.direction)}  Meshtastic ${p.meshtastic}'),
+              title: Text(pairLabel(p, c.mode)),
               trailing: IconButton(
                 tooltip: 'Remove',
                 icon: const Icon(Icons.delete_outline),
@@ -391,8 +433,8 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceAround,
               children: [
-                stat('To Meshtastic', '${s.toMeshtastic}'),
-                stat('To MeshCore', '${s.toMeshcore}'),
+                stat('To ${c.mode.meshtasticName}', '${s.toMeshtastic}'),
+                stat('To ${c.mode.otherName}', '${s.toMeshcore}'),
                 stat('Not relayed', '${s.dropped}'),
                 stat('Up', up.inHours > 0 ? '${up.inHours}h' : '${up.inMinutes}m'),
               ],
@@ -475,11 +517,12 @@ class _RemoteScanPageState extends State<_RemoteScanPage> {
     return ListenableBuilder(
       listenable: c,
       builder: (context, _) {
-        final list = c.found.values.where((f) => _showAll || f.kind == widget.radio).toList()
-          ..sort((a, b) => b.rssi.compareTo(a.rssi));
+        final list = _showAll
+            ? (c.found.values.toList()..sort((a, b) => b.rssi.compareTo(a.rssi)))
+            : c.candidatesFor(widget.radio);
         return Scaffold(
           appBar: AppBar(
-            title: Text('${widget.radio.label} radios near the bridge'),
+            title: Text('${c.radioLabel(widget.radio)} radios near the bridge'),
             actions: [
               if (c.scanning)
                 const Padding(
@@ -501,7 +544,7 @@ class _RemoteScanPageState extends State<_RemoteScanPage> {
                 ),
               ),
               SwitchListTile(
-                title: const Text('Show both kinds of radio'),
+                title: const Text('Show every radio found'),
                 value: _showAll,
                 onChanged: (v) => setState(() => _showAll = v),
               ),

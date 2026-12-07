@@ -10,10 +10,14 @@ import 'package:meshbridge_mobile/src/service/settings_store.dart';
 import 'fake_radios.dart';
 
 class MemoryStore extends SettingsStore {
-  SavedRadio? mt, mc;
+  SavedRadio? mt, mc, mtb;
   BridgeConfig cfg;
   bool running = false;
-  MemoryStore({this.mt, this.mc, this.cfg = const BridgeConfig()});
+  MemoryStore({this.mt, this.mc, this.mtb, this.cfg = const BridgeConfig()});
+  @override
+  Future<SavedRadio?> meshtasticB() async => mtb;
+  @override
+  Future<void> saveMeshtasticB(SavedRadio r) async => mtb = r;
   @override
   Future<SavedRadio?> meshtastic() async => mt;
   @override
@@ -178,6 +182,82 @@ void main() {
       expect(store.running, isFalse);
       expect(fa.pendingTimers, isEmpty, reason: 'stop() must release every timer');
       expect(mt.hasListeners || mc.hasListeners, isFalse, reason: 'stop() must cancel every subscription');
+      c.dispose();
+    });
+  });
+
+  test('Meshtastic-to-Meshtastic: relays A <-> B with side tags, never loops', () {
+    fakeAsync((fa) {
+      // Radio A (e.g. LongFast) and radio B (e.g. LongTurbo), each with its own node list.
+      final a = FakeMeshtastic(nodeNum: 0x2222, nodes: const {0x1111: ('ABCD', 'Alpha Bravo')});
+      final b = FakeMeshtastic(nodeNum: 0x3333, nodes: const {0x4444: ('WXYZ', 'Whiskey')});
+      final mc = FakeMeshCore();
+      final store = MemoryStore(
+        mt: const SavedRadio('a', 'A'),
+        mc: const SavedRadio('mc', 'C'),
+        mtb: const SavedRadio('b', 'B'),
+        cfg: const BridgeConfig(mode: BridgeMode.meshtasticMeshtastic),
+      );
+      final c = BridgeController(ble: FakeBle({'a': a, 'b': b, 'mc': mc}), store: store, usePlatform: false);
+      c.init();
+      fa.flushMicrotasks();
+      expect(c.otherRadio?.id, 'b');
+      c.start();
+      fa.flushMicrotasks();
+      expect(c.meshtastic.isReady && c.meshtasticB.isReady, isTrue);
+      expect(mc.connects, 0, reason: 'no MeshCore radio in this mode');
+      expect(c.statusLine, 'Meshtastic A connected · Meshtastic B connected');
+
+      a.hear('hello from LongFast', from: 0x1111);
+      fa.elapse(const Duration(seconds: 1));
+      expect(b.sent, [(0, '[MTA] ABCD: hello from LongFast')]);
+      b.hear('hi from LongTurbo', from: 0x4444);
+      fa.elapse(const Duration(seconds: 1));
+      expect(a.sent, [(0, '[MTB] WXYZ: hi from LongTurbo')]);
+
+      // Our relays heard back, by either radio, and our radios' own packets: dropped.
+      b.hear('[MTA] ABCD: hello from LongFast', from: 0x9999);
+      a.hear('[MTB] WXYZ: hi from LongTurbo', from: 0x9999);
+      a.hear('relay echo', from: 0x3333); // radio B's node heard on A's mesh
+      b.hear('relay echo', from: 0x2222);
+      // The same node heard on both meshes (where they overlap): relayed once.
+      a.hear('overlap', from: 0x1111);
+      fa.elapse(const Duration(seconds: 3));
+      b.hear('overlap', from: 0x1111);
+      // DMs stay private.
+      a.hear('secret', to: 0x2222);
+      fa.elapse(const Duration(seconds: 10));
+      expect(b.sent.map((e) => e.$2), ['[MTA] ABCD: hello from LongFast', '[MTA] ABCD: overlap']);
+      expect(a.sent.length, 1);
+      expect(c.relayedToMeshtastic, 1);
+      expect(c.relayedToMeshcore, 2); // "to radio B" in this mode
+
+      c.stop();
+      fa.flushMicrotasks();
+      expect(fa.pendingTimers, isEmpty, reason: 'stop() must release every timer');
+      c.dispose();
+    });
+  });
+
+  test('switching mode resets the channel pairs and needs radio B', () {
+    fakeAsync((fa) {
+      final store = MemoryStore(mt: const SavedRadio('a', 'A'), mc: const SavedRadio('mc', 'C'));
+      final c = BridgeController(ble: FakeBle({}), store: store, usePlatform: false);
+      c.init();
+      fa.flushMicrotasks();
+      c.updateConfig(c.config.copyWith(channels: const [ChannelPair(meshcore: 12, meshtastic: 1)]));
+      c.setMode(BridgeMode.meshtasticMeshtastic);
+      fa.flushMicrotasks();
+      expect(store.cfg.mode, BridgeMode.meshtasticMeshtastic);
+      expect(store.cfg.channels, const [ChannelPair(meshcore: 0, meshtastic: 0)]);
+      String? err;
+      c.start().then((e) => err = e);
+      fa.flushMicrotasks();
+      expect(err, 'Choose both radios first.');
+      c.setMeshtasticBRadio(const SavedRadio('a', 'A'));
+      c.start().then((e) => err = e);
+      fa.flushMicrotasks();
+      expect(err, 'The two radios must be different devices.');
       c.dispose();
     });
   });

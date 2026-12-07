@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
 """
-meshbridge: two-way text bridge between a MeshCore mesh and a Meshtastic mesh.
+meshbridge: two-way text bridge between two meshes. Two modes:
 
-Hardware: one MeshCore companion radio and one Meshtastic radio. Each one is
-connected over USB serial or over Bluetooth LE (set per radio in the config;
-USB and Bluetooth can be mixed). MeshCore needs the *USB Serial Companion*
-firmware for USB or the *BLE Companion* firmware for Bluetooth.
+  meshcore-meshtastic (default): a MeshCore mesh and a Meshtastic mesh.
+      Hardware: one MeshCore companion radio and one Meshtastic radio.
+      MeshCore needs the *USB Serial Companion* firmware for USB or the
+      *BLE Companion* firmware for Bluetooth.
+  meshtastic-meshtastic: two Meshtastic meshes that cannot hear each other,
+      for example one on the LongFast preset and one on LongTurbo (or on
+      different frequency slots). Hardware: two Meshtastic radios, "A" and "B".
+
+Each radio is connected over USB serial or over Bluetooth LE (set per radio in
+the config; USB and Bluetooth can be mixed).
 
 Channel messages heard on one mesh are re-sent on the mapped channel of the
 other mesh, prefixed with the original sender's name. Loops are prevented by
-(1) ignoring our own nodes, (2) ignoring text that carries a bridge tag, and
-(3) dropping the same sender repeating the same text within a few minutes.
+(1) ignoring our own nodes (both of them), (2) ignoring text that carries a
+bridge tag, and (3) dropping the same sender repeating the same text within a
+few minutes (in Meshtastic-to-Meshtastic mode also when the same node is heard
+on both meshes).
 
 On any radio disconnect the process exits with code 1 so systemd restarts it.
 """
@@ -34,13 +42,20 @@ except ModuleNotFoundError:  # pragma: no cover
 
 log = logging.getLogger("meshbridge")
 
+MODE_MC_MT = "meshcore-meshtastic"
+MODE_MT_MT = "meshtastic-meshtastic"
+
 DEFAULTS = {
     "meshcore": {"transport": "serial", "port": "auto", "baud": 115200, "ble_address": "", "ble_pin": ""},
     "meshtastic": {"transport": "serial", "port": "auto", "ble_address": ""},
+    "meshtastic_b": {"transport": "serial", "port": "auto", "ble_address": ""},  # 2nd radio, Meshtastic-to-Meshtastic
     "bridge": {
+        "mode": MODE_MC_MT,             # or "meshtastic-meshtastic"
         "tag": "",                      # optional extra tag to treat as "already relayed"
         "tag_from_meshcore": "[MC]",    # added to messages going INTO Meshtastic
         "tag_from_meshtastic": "[MT]",  # added to messages going INTO MeshCore
+        "tag_from_meshtastic_a": "[MTA]",  # Meshtastic-to-Meshtastic: added to messages from radio A (into B)
+        "tag_from_meshtastic_b": "[MTB]",  # Meshtastic-to-Meshtastic: added to messages from radio B (into A)
         "meshtastic_name": "short",     # "short" or "long" sender name
         "max_bytes_meshcore": 130,      # MeshCore channel text limit (~160 incl. node name)
         "max_bytes_meshtastic": 200,    # Meshtastic text limit is ~228 bytes
@@ -55,6 +70,11 @@ DEFAULTS = {
     },
     "channels": [{"meshcore": 0, "meshtastic": 0, "direction": "both"}],
 }
+
+# What a [[channels]] entry links, and the directions it may name, per mode.
+_CHANNEL_KEYS = {MODE_MC_MT: ("meshcore", "meshtastic"), MODE_MT_MT: ("meshtastic", "meshtastic_b")}
+_DIRECTIONS = {MODE_MC_MT: ("both", "mc_to_mt", "mt_to_mc"), MODE_MT_MT: ("both", "a_to_b", "b_to_a")}
+_SLOT_MAX = {"meshcore": 7, "meshtastic": 7, "meshtastic_b": 7}
 
 
 # --------------------------------------------------------------------------- config
@@ -74,17 +94,29 @@ def load_config(path: str | None) -> dict:
         log.warning("No config file found (%s); using defaults", path)
     if not isinstance(cfg["channels"], list) or not all(isinstance(m, dict) for m in cfg["channels"]):
         raise SystemExit("[[channels]] must be a list of tables (see config.example.toml)")
-    for radio in ("meshcore", "meshtastic", "bridge"):
+    for radio in ("meshcore", "meshtastic", "meshtastic_b", "bridge"):
         if not isinstance(cfg[radio], dict):
             raise SystemExit(f"[{radio}] must be a table")
+    mode = cfg["bridge"].get("mode", MODE_MC_MT)
+    if mode not in _CHANNEL_KEYS:
+        raise SystemExit(f'[bridge] mode must be "{MODE_MC_MT}" or "{MODE_MT_MT}", got {mode!r}')
+    if mode == MODE_MT_MT and cfg["channels"] == DEFAULTS["channels"]:
+        # No [[channels]] given: primary channel to primary channel.
+        cfg["channels"] = [{"meshtastic": 0, "meshtastic_b": 0, "direction": "both"}]
+    cfg["channels"] = [dict(m) for m in cfg["channels"]]
+    keys = _CHANNEL_KEYS[mode]
     for m in cfg["channels"]:
         m.setdefault("direction", "both")
-        if m["direction"] not in ("both", "mc_to_mt", "mt_to_mc"):
-            raise SystemExit(f"Bad direction {m['direction']!r} in channel map")
-        for side in ("meshcore", "meshtastic"):
-            if not isinstance(m.get(side), int) or not 0 <= m[side] <= 7:
-                raise SystemExit(f"Channel map needs {side} = 0..7, got {m.get(side)!r}")
-    for radio in ("meshcore", "meshtastic"):
+        if m["direction"] not in _DIRECTIONS[mode]:
+            raise SystemExit(f"Bad direction {m['direction']!r} in channel map "
+                             f"(use {', '.join(_DIRECTIONS[mode])} in {mode} mode)")
+        for side in keys:
+            if not isinstance(m.get(side), int) or not 0 <= m[side] <= _SLOT_MAX[side]:
+                raise SystemExit(f"Channel map needs {side} = 0..{_SLOT_MAX[side]}, got {m.get(side)!r}"
+                                 + (" (in meshtastic-meshtastic mode each [[channels]] block has "
+                                    "meshtastic = and meshtastic_b =)" if mode == MODE_MT_MT else ""))
+    radios = ("meshtastic", "meshtastic_b") if mode == MODE_MT_MT else ("meshcore", "meshtastic")
+    for radio in radios:
         r = cfg[radio]
         if r["transport"] not in ("serial", "ble"):
             raise SystemExit(f'[{radio}] transport must be "serial" or "ble"')
@@ -117,13 +149,15 @@ def validate_bridge(b: dict):
         if clamped != val:
             log.warning("[bridge] %s=%s out of range, using %s", key, val, clamped)
         b[key] = clamped
-    t1, t2 = str(b["tag_from_meshcore"]).strip(), str(b["tag_from_meshtastic"]).strip()
-    if not t1 or not t2 or t1 == t2:
-        raise SystemExit("tag_from_meshcore and tag_from_meshtastic must be non-empty and different "
-                         "(they are what stops relay loops)")
-    if len(t1.encode()) > 16 or len(t2.encode()) > 16:
-        raise SystemExit("tag_from_meshcore and tag_from_meshtastic must be at most 16 bytes")
-    b["tag_from_meshcore"], b["tag_from_meshtastic"] = t1, t2
+    tag_keys = ("tag_from_meshcore", "tag_from_meshtastic", "tag_from_meshtastic_a", "tag_from_meshtastic_b")
+    for key in tag_keys:
+        b[key] = str(b[key]).strip()
+        if len(b[key].encode()) > 16:
+            raise SystemExit(f"{key} must be at most 16 bytes")
+    # The pair of tags the chosen mode uses must be non-empty and different.
+    k1, k2 = tag_keys[2:] if b.get("mode", MODE_MC_MT) == MODE_MT_MT else tag_keys[:2]
+    if not b[k1] or not b[k2] or b[k1] == b[k2]:
+        raise SystemExit(f"{k1} and {k2} must be non-empty and different (they are what stops relay loops)")
     if b["meshtastic_name"] not in ("short", "long"):
         raise SystemExit('meshtastic_name must be "short" or "long"')
     if not isinstance(b["ignore_prefixes"], list) or not all(isinstance(p, str) for p in b["ignore_prefixes"]):
@@ -294,6 +328,36 @@ def sd_notify(msg: str):
         pass
 
 
+def lora_signature(iface) -> tuple | None:
+    """The LoRa settings that decide which mesh a Meshtastic radio is on:
+    region, preset (or custom modem settings), frequency slot, frequency
+    override and primary channel name (which picks the slot when it is 0).
+    Two radios with the same signature hear each other. None if unknown."""
+    try:
+        lora = iface.localNode.localConfig.lora
+        chans = iface.localNode.channels or []
+        primary = chans[0].settings.name if chans else ""
+        modem = (lora.modem_preset,) if lora.use_preset else (lora.bandwidth, lora.spread_factor, lora.coding_rate)
+        return (lora.region, bool(lora.use_preset), *modem, lora.channel_num,
+                round(float(lora.override_frequency), 3), primary)
+    except Exception:
+        return None
+
+
+def describe_lora(iface) -> str:
+    """"preset LONG_FAST, region EU_868, frequency slot 0 (auto)" for the log."""
+    try:
+        from meshtastic.protobuf import config_pb2
+        lora = iface.localNode.localConfig.lora
+        lc = config_pb2.Config.LoRaConfig
+        modem = (f"preset {lc.ModemPreset.Name(lora.modem_preset)}" if lora.use_preset
+                 else f"custom modem (bw {lora.bandwidth}, sf {lora.spread_factor})")
+        slot = f"frequency slot {lora.channel_num}" if lora.channel_num else "frequency slot auto"
+        return f"{modem}, region {lc.RegionCode.Name(lora.region)}, {slot}"
+    except Exception:
+        return "LoRa settings unknown"
+
+
 # --------------------------------------------------------------------------- bridge
 
 class Bridge:
@@ -306,18 +370,38 @@ class Bridge:
         self.mt_my_num = None
         self.mc_port = self.mt_port = ""
         self.mc_my_name = ""
+        # Meshtastic-to-Meshtastic mode: self.mt is radio A, self.mt_b radio B.
+        self.mode = self.b.get("mode", MODE_MC_MT)
+        self.mt_mt = self.mode == MODE_MT_MT
+        self.mt_b = None
+        self.mt_b_my_num = None
+        self.mt_b_port = ""
         self.to_mc: asyncio.Queue = asyncio.Queue(maxsize=50)
         self.to_mt: asyncio.Queue = asyncio.Queue(maxsize=50)
+        self.to_mt_b: asyncio.Queue = asyncio.Queue(maxsize=50)
         self.dedupe = Deduper(self.b["dedupe_seconds"])
         self.limiter = RateLimiter(int(self.b["sender_limit_per_min"]))
         self.stop = asyncio.Event()
         self._tasks: set[asyncio.Task] = set()  # strong refs so tasks aren't garbage-collected
         self.exit_code = 0
-        self.mc_to_mt = {m["meshcore"]: m["meshtastic"] for m in cfg["channels"]
-                         if m["direction"] in ("both", "mc_to_mt")}
-        self.mt_to_mc = {m["meshtastic"]: m["meshcore"] for m in cfg["channels"]
-                         if m["direction"] in ("both", "mt_to_mc")}
-        tags = [self.b["tag_from_meshcore"], self.b["tag_from_meshtastic"], self.b.get("tag", "")]
+        self.mc_to_mt: dict[int, int] = {}
+        self.mt_to_mc: dict[int, int] = {}
+        self.a_to_b: dict[int, int] = {}
+        self.b_to_a: dict[int, int] = {}
+        if self.mt_mt:
+            self.a_to_b = {m["meshtastic"]: m["meshtastic_b"] for m in cfg["channels"]
+                           if m["direction"] in ("both", "a_to_b")}
+            self.b_to_a = {m["meshtastic_b"]: m["meshtastic"] for m in cfg["channels"]
+                           if m["direction"] in ("both", "b_to_a")}
+        else:
+            self.mc_to_mt = {m["meshcore"]: m["meshtastic"] for m in cfg["channels"]
+                             if m["direction"] in ("both", "mc_to_mt")}
+            self.mt_to_mc = {m["meshtastic"]: m["meshcore"] for m in cfg["channels"]
+                             if m["direction"] in ("both", "mt_to_mc")}
+        # Every bridge tag counts in both modes, so text that already crossed
+        # any meshbridge (of either kind) is never relayed again.
+        tags = [self.b["tag_from_meshcore"], self.b["tag_from_meshtastic"], self.b["tag_from_meshtastic_a"],
+                self.b["tag_from_meshtastic_b"], self.b.get("tag", "")]
         self.tags = [t for t in tags if t]
 
     # ---------------------------------------------------------------- startup
@@ -365,22 +449,66 @@ class Bridge:
             except Exception:  # informational only
                 pass
 
-    def connect_meshtastic(self, port: str):
+    def connect_meshtastic(self, port: str, which: str = "meshtastic"):
+        """Connects the Meshtastic radio of config section `which`:
+        "meshtastic" (radio A, or the only one) or "meshtastic_b" (radio B)."""
         from pubsub import pub
-        c = self.cfg["meshtastic"]
+        # Subscribe before connecting: packets that arrive while the second
+        # radio is still connecting are ignored by on_mt_text (unknown radio).
+        pub.subscribe(self.on_mt_text, "meshtastic.receive.text")
+        pub.subscribe(self.on_mt_lost, "meshtastic.connection.lost")
+        c = self.cfg[which]
         if c["transport"] == "ble":
             import meshtastic.ble_interface
             port = f"BLE {c['ble_address']}"
-            self.mt = meshtastic.ble_interface.BLEInterface(address=c["ble_address"])
+            iface = meshtastic.ble_interface.BLEInterface(address=c["ble_address"])
         else:
             import meshtastic.serial_interface
-            self.mt = meshtastic.serial_interface.SerialInterface(devPath=port)
-        info = self.mt.getMyNodeInfo() or {}
-        self.mt_my_num = info.get("num")
+            iface = meshtastic.serial_interface.SerialInterface(devPath=port)
+        info = iface.getMyNodeInfo() or {}
+        num = info.get("num")
+        if which == "meshtastic_b":
+            self.mt_b, self.mt_b_my_num = iface, num
+        else:
+            self.mt, self.mt_my_num = iface, num
         name = (info.get("user") or {}).get("longName", "?")
-        log.info("Meshtastic connected on %s as %r (!%08x)", port, name, self.mt_my_num or 0)
-        pub.subscribe(self.on_mt_text, "meshtastic.receive.text")
-        pub.subscribe(self.on_mt_lost, "meshtastic.connection.lost")
+        label = {"meshtastic": "Meshtastic A" if self.mt_mt else "Meshtastic", "meshtastic_b": "Meshtastic B"}[which]
+        log.info("%s connected on %s as %r (!%08x)%s", label, port, name, num or 0,
+                 f", {describe_lora(iface)}" if self.mt_mt else "")
+        return iface
+
+    def check_different_meshes(self):
+        """Meshtastic-to-Meshtastic: refuse to bridge two radios that are on
+        the same preset and frequency slot. They would both hear every
+        message, and the bridge would copy each one onto the mesh it came
+        from. Skipped if a radio's settings cannot be read."""
+        a, b = lora_signature(self.mt), lora_signature(self.mt_b)
+        if a is not None and a == b:
+            raise RuntimeError("Both Meshtastic radios use the same LoRa preset, region, frequency slot and primary "
+                               "channel, so they are on the same mesh and there is nothing to bridge. Set radio B "
+                               "to another preset (e.g. LongTurbo) or frequency slot; see docs/meshtastic-to-meshtastic.md")
+
+    def detect_ports_mt_mt(self) -> tuple[str, str]:
+        """Meshtastic-to-Meshtastic: resolve 'auto' ports for radios A and B.
+        With two auto ports, A is the first serial device in name order and B
+        the next one; pin the ports in the config to choose."""
+        ports_cfg = []
+        for which in ("meshtastic", "meshtastic_b"):
+            c = self.cfg[which]
+            ports_cfg.append("" if c["transport"] == "ble" else c["port"])
+        if "auto" not in ports_cfg:
+            return ports_cfg[0], ports_cfg[1]
+        ports = list_serial_ports()
+        log.info("Auto-detecting radios on: %s", ", ".join(ports) or "(none)")
+        taken = {os.path.realpath(p) for p in ports_cfg if p and p != "auto"}
+        free = [p for p in ports if os.path.realpath(p) not in taken]
+        for i, p in enumerate(ports_cfg):
+            if p == "auto":
+                if not free:
+                    raise RuntimeError("Need a USB serial device for each Meshtastic radio; found %d" % len(ports))
+                ports_cfg[i] = free.pop(0)
+        log.info("Meshtastic A=%s  Meshtastic B=%s", ports_cfg[0] or "BLE", ports_cfg[1] or "BLE")
+        return ports_cfg[0], ports_cfg[1]
 
     async def detect_ports(self) -> tuple[str, str]:
         """Resolve 'auto' ports: the port that answers the MeshCore companion
@@ -471,12 +599,24 @@ class Bridge:
 
     def on_mt_text(self, packet, interface):  # runs in meshtastic's thread
         try:
-            if packet.get("from") == self.mt_my_num:
+            if self.mt_mt:
+                # Which radio heard it decides the direction. A radio that is
+                # not (yet) one of ours: ignore.
+                if interface is not None and interface is self.mt_b:
+                    side, targets = "b", self.b_to_a
+                elif interface is not None and interface is self.mt:
+                    side, targets = "a", self.a_to_b
+                else:
+                    return
+            else:
+                side, targets = "a", self.mt_to_mc
+            # Our own nodes: in Meshtastic-to-Meshtastic mode, either radio.
+            if packet.get("from") in (self.mt_my_num, self.mt_b_my_num) and packet.get("from") is not None:
                 return
             if packet.get("to") != 0xFFFFFFFF and packet.get("toId") != "^all":
                 return  # direct message to the bridge node, not a channel broadcast
             ch = packet.get("channel", 0)
-            if ch not in self.mt_to_mc:
+            if ch not in targets:
                 return
             text = clean((packet.get("decoded") or {}).get("text", ""))
             node = (interface.nodes or {}).get(packet.get("fromId") or "", {})
@@ -486,21 +626,31 @@ class Bridge:
             else:
                 sender = user.get("shortName") or user.get("longName")
             sender = clean(sender or packet.get("fromId") or "?", self.b["max_name_chars"]) or "?"
+            # The same key on both Meshtastic radios: a node heard on both
+            # meshes (they overlap somewhere) is relayed once, not echoed back.
             key = "mt:" + str(packet.get("from"))
-            self.loop.call_soon_threadsafe(self._spawn, self._mt_to_mc(ch, sender, text, key))
+            self.loop.call_soon_threadsafe(self._spawn, self._mt_relay(side, ch, sender, text, key))
         except Exception:
             log.exception("error handling Meshtastic packet")
 
-    async def _mt_to_mc(self, ch: int, sender: str, text: str, key: str = ""):
+    async def _mt_relay(self, side: str, ch: int, sender: str, text: str, key: str = ""):
+        if self.mt_mt:
+            src, dst = ("MT-A", "MT-B") if side == "a" else ("MT-B", "MT-A")
+            tag = self.b["tag_from_meshtastic_a" if side == "a" else "tag_from_meshtastic_b"]
+            q = self.to_mt_b if side == "a" else self.to_mt
+            dest = (self.a_to_b if side == "a" else self.b_to_a)[ch]
+            limit = self.b["max_bytes_meshtastic"]
+        else:
+            src, dst, tag, q = "MT", "MC", self.b["tag_from_meshtastic"], self.to_mc
+            dest, limit = self.mt_to_mc[ch], self.b["max_bytes_meshcore"]
         why = self.should_drop(text, key)
         if why:
-            log.debug("MT ch%s <%s> dropped (%s)", ch, sender, why)
+            log.debug("%s ch%s <%s> dropped (%s)", src, ch, sender, why)
             return
         self.dedupe.add(f"{key}|{text}")
-        out = f"{self.b['tag_from_meshtastic']} {sender}: {text}"
-        self._log_relay(f"MT ch{ch} -> MC ch{self.mt_to_mc[ch]}", out)
-        for part in relay_parts(self.b["tag_from_meshtastic"], sender, text, self.b["max_bytes_meshcore"]):
-            await self._enqueue(self.to_mc, (self.mt_to_mc[ch], part))
+        self._log_relay(f"{src} ch{ch} -> {dst} ch{dest}", f"{tag} {sender}: {text}")
+        for part in relay_parts(tag, sender, text, limit):
+            await self._enqueue(q, (dest, part))
 
     def _spawn(self, coro):
         task = asyncio.ensure_future(coro)
@@ -539,11 +689,13 @@ class Bridge:
                 log.exception("MeshCore send failed")
             await asyncio.sleep(self.b["send_gap_meshcore"])
 
-    async def mt_sender(self):
+    async def mt_sender(self, which: str = "a"):
+        q = self.to_mt_b if which == "b" else self.to_mt
         while True:
-            ch, text = await self.to_mt.get()
+            ch, text = await q.get()
+            iface = self.mt_b if which == "b" else self.mt
             try:
-                await asyncio.to_thread(self.mt.sendText, text, channelIndex=ch, wantAck=False)
+                await asyncio.to_thread(iface.sendText, text, channelIndex=ch, wantAck=False)
             except Exception:
                 log.exception("Meshtastic send failed")
             await asyncio.sleep(self.b["send_gap_meshtastic"])
@@ -554,15 +706,15 @@ class Bridge:
         """Every 30 s confirm both radios still answer; pet the systemd watchdog
         only when they do. Any failure ends the process so systemd restarts it
         and auto-detect finds the boards again (also after re-plugging)."""
-        from meshcore import EventType
         misses = 0
         while not self.stop.is_set():
             ok = True
-            for path in (self.mc_port, self.mt_port):
+            for path in (self.mc_port, self.mt_port, self.mt_b_port):
                 if path and not os.path.exists(path):
                     log.error("%s disappeared (unplugged?)", path)
                     ok = False
-            if ok:
+            if ok and not self.mt_mt:
+                from meshcore import EventType
                 try:
                     res = await asyncio.wait_for(self.mc.commands.get_bat(), 15)
                     if res is None or res.type == EventType.ERROR:
@@ -570,13 +722,15 @@ class Bridge:
                 except Exception as e:
                     log.warning("MeshCore health check failed: %s", e)
                     ok = False
-            if ok:
+            for name, iface in (("Meshtastic", self.mt), ("Meshtastic B", self.mt_b if self.mt_mt else None)):
+                if not ok or iface is None:
+                    continue
                 try:
-                    if not self.mt.isConnected.is_set():
+                    if not iface.isConnected.is_set():
                         raise RuntimeError("not connected")
-                    await asyncio.to_thread(self.mt.sendHeartbeat)
+                    await asyncio.to_thread(iface.sendHeartbeat)
                 except Exception as e:
-                    log.warning("Meshtastic health check failed: %s", e)
+                    log.warning("%s health check failed: %s", name, e)
                     ok = False
             misses = 0 if ok else misses + 1
             if misses >= 2:
@@ -597,20 +751,33 @@ class Bridge:
         self.loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             self.loop.add_signal_handler(sig, self.stop.set)
-        mc_port, mt_port = await self.detect_ports()
-        self.mc_port, self.mt_port = mc_port, mt_port
-        await self.connect_meshcore(mc_port)
-        await asyncio.to_thread(self.connect_meshtastic, mt_port)
-        log.info("Bridge running. Channel map: %s", self.cfg["channels"])
+        if self.mt_mt:
+            self.mt_port, self.mt_b_port = self.detect_ports_mt_mt()
+            await asyncio.to_thread(self.connect_meshtastic, self.mt_port, "meshtastic")
+            await asyncio.to_thread(self.connect_meshtastic, self.mt_b_port, "meshtastic_b")
+            if self.mt_my_num is not None and self.mt_my_num == self.mt_b_my_num:
+                raise RuntimeError("[meshtastic] and [meshtastic_b] point at the same radio")
+            self.check_different_meshes()
+            tasks = [asyncio.create_task(self.mt_sender("a")), asyncio.create_task(self.mt_sender("b"))]
+        else:
+            mc_port, mt_port = await self.detect_ports()
+            self.mc_port, self.mt_port = mc_port, mt_port
+            await self.connect_meshcore(mc_port)
+            await asyncio.to_thread(self.connect_meshtastic, mt_port)
+            tasks = [asyncio.create_task(self.mc_sender()), asyncio.create_task(self.mt_sender())]
+        log.info("Bridge running (%s). Channel map: %s", self.mode, self.cfg["channels"])
         sd_notify("READY=1")
-        tasks = [asyncio.create_task(self.mc_sender()), asyncio.create_task(self.mt_sender()),
-                 asyncio.create_task(self.health())]
+        tasks.append(asyncio.create_task(self.health()))
         await self.stop.wait()
         for t in tasks:
             t.cancel()
+        for closer in (getattr(self.mt, "close", None), getattr(self.mt_b, "close", None)):
+            try:
+                if closer:
+                    closer()
+            except Exception:
+                pass
         try:
-            if self.mt:
-                self.mt.close()
             if self.mc:
                 await self.mc.disconnect()
         except Exception:
@@ -618,10 +785,39 @@ class Bridge:
         return self.exit_code
 
 
+def _print_mt_channels(mt, label: str, key: str):
+    from meshtastic.protobuf import channel_pb2
+    print(f"{label}: {describe_lora(mt)}")
+    for ch in (mt.localNode.channels or []):
+        if ch.role == channel_pb2.Channel.Role.DISABLED:
+            continue
+        name = clean(ch.settings.name, 40) or "(primary, preset name)"
+        role = "primary" if ch.role == channel_pb2.Channel.Role.PRIMARY else "secondary"
+        print(f"  {key} = {ch.index}   {name}  [{role}]")
+
+
+async def _open_meshtastic(cfg: dict, which: str, port: str):
+    if cfg[which]["transport"] == "ble":
+        import meshtastic.ble_interface
+        port = f"BLE {cfg[which]['ble_address']}"
+        mt = await asyncio.to_thread(meshtastic.ble_interface.BLEInterface, address=cfg[which]["ble_address"])
+    else:
+        import meshtastic.serial_interface
+        mt = await asyncio.to_thread(meshtastic.serial_interface.SerialInterface, devPath=port)
+    return mt, port
+
+
 async def list_channels(cfg: dict) -> int:
     """Print the channel slots of both radios, to help fill in [[channels]].
     Stop the service first: only one program can use a serial port."""
     b = Bridge(cfg)
+    if b.mt_mt:
+        a_port, b_port = b.detect_ports_mt_mt()
+        for which, port, label in (("meshtastic", a_port, "Meshtastic A"), ("meshtastic_b", b_port, "Meshtastic B")):
+            mt, port = await _open_meshtastic(cfg, which, port)
+            _print_mt_channels(mt, f"{label} ({port})", which)
+            mt.close()
+        return 0
     mc_port, mt_port = await b.detect_ports()
     from meshcore import MeshCore, EventType
     c = cfg["meshcore"]
@@ -641,21 +837,8 @@ async def list_channels(cfg: dict) -> int:
         if name:
             print(f"  meshcore = {idx}   {name}")
     await mc.disconnect()
-    from meshtastic.protobuf import channel_pb2
-    if cfg["meshtastic"]["transport"] == "ble":
-        import meshtastic.ble_interface
-        mt_port = f"BLE {cfg['meshtastic']['ble_address']}"
-        mt = await asyncio.to_thread(meshtastic.ble_interface.BLEInterface, address=cfg["meshtastic"]["ble_address"])
-    else:
-        import meshtastic.serial_interface
-        mt = await asyncio.to_thread(meshtastic.serial_interface.SerialInterface, devPath=mt_port)
-    print(f"Meshtastic ({mt_port}):")
-    for ch in (mt.localNode.channels or []):
-        if ch.role == channel_pb2.Channel.Role.DISABLED:
-            continue
-        name = clean(ch.settings.name, 40) or "(primary, preset name)"
-        role = "primary" if ch.role == channel_pb2.Channel.Role.PRIMARY else "secondary"
-        print(f"  meshtastic = {ch.index}   {name}  [{role}]")
+    mt, mt_port = await _open_meshtastic(cfg, "meshtastic", mt_port)
+    _print_mt_channels(mt, f"Meshtastic ({mt_port})", "meshtastic")
     mt.close()
     return 0
 
@@ -689,7 +872,7 @@ async def scan_ble(seconds: float = 10.0) -> int:
 
 
 def main():
-    ap = argparse.ArgumentParser(description="MeshCore <-> Meshtastic bridge")
+    ap = argparse.ArgumentParser(description="MeshCore <-> Meshtastic (or Meshtastic <-> Meshtastic) bridge")
     ap.add_argument("-c", "--config", default=os.environ.get("MESHBRIDGE_CONFIG", "/etc/meshbridge/config.toml"))
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--list-ports", action="store_true", help="show serial devices and exit")
