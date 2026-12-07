@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Everything comes from this site: the page, the firmware and the flashing
+     code (ESP Web Tools, copied in at build time by CI, version pinned). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>MeshBridge web flasher</title>
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="vendor/esp-web-tools/install-button.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <h1>MeshBridge web flasher</h1>
+  <p>Puts the MeshBridge Bluetooth bridge on a board, straight from this browser. Three steps, no programs to
+    install. Works in <strong>Chrome</strong> or <strong>Edge</strong> on a computer.</p>
+  <p class="small">Proof of concept, AI-assisted, not yet tested on real radios: see the project's README.
+    <span id="version"></span></p>
+</header>
+
+<main>
+  <noscript><p class="warn">This page needs JavaScript.</p></noscript>
+  <p id="browser-warning" class="warn" hidden>This browser cannot talk to USB devices. Open this page in
+    <strong>Chrome</strong> or <strong>Edge</strong> on a Windows, Mac, Linux or ChromeOS computer. On an Android
+    phone, use the MeshBridge app instead ("Make a new bridge board"). iPhones cannot flash boards.</p>
+  <p id="load-error" class="warn" hidden></p>
+
+  <section id="step1" aria-labelledby="h1">
+    <h2 id="h1"><span class="num">1</span> Pick your board</h2>
+    <p>Not sure? Look at the shape and the name printed on the board.</p>
+    <div id="boards" aria-live="polite"><p class="small">Loading the list of boards…</p></div>
+  </section>
+
+  <section id="step2" aria-labelledby="h2" hidden>
+    <h2 id="h2"><span class="num">2</span> Plug it in</h2>
+    <div class="row">
+      <img src="img/usb.svg" alt="" width="144" height="72">
+      <div>
+        <p>Connect <strong id="chosen-name"></strong> to this computer with a USB cable.</p>
+        <p class="small">It must be a <em>data</em> cable: many cables that came with a power bank only charge.
+          If nothing shows up in the next step, try another cable.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="step3-esp" aria-labelledby="h3e" hidden>
+    <h2 id="h3e"><span class="num">3</span> Install</h2>
+    <p>Click the button, pick the board in the list that appears (often called "USB JTAG/serial", "CP2102",
+      "CH340" or "USB Single Serial"), then click <strong>Install</strong>. It takes about two minutes. This
+      erases what was on the board.</p>
+    <esp-web-install-button id="install">
+      <button slot="activate" class="big">Install MeshBridge</button>
+      <span slot="unsupported" class="warn">This browser cannot flash boards: use Chrome or Edge on a computer.</span>
+      <span slot="not-allowed" class="warn">Flashing only works when this page is opened over https.</span>
+    </esp-web-install-button>
+    <details>
+      <summary>It does not connect or stops with an error</summary>
+      <ul>
+        <li id="boot-hint"></li>
+        <li>Close other programs that might use the board (Arduino IDE, serial monitors, another browser tab).</li>
+        <li>Windows with a CP2102 or CH340 chip on the board: you may need its driver; the installer shows a
+          link when it detects one.</li>
+        <li>Nothing is broken by a failed attempt: just try again.</li>
+      </ul>
+    </details>
+  </section>
+
+  <section id="step3-uf2" aria-labelledby="h3u" hidden>
+    <h2 id="h3u"><span class="num">3</span> Copy one file</h2>
+    <ol>
+      <li><strong>Double-tap the reset button</strong> quickly. A USB drive appears on the computer (named after
+        the board, for example <code>HT-n5262</code>, <code>XIAO-SENSE</code> or <code>RAK4631</code>).</li>
+      <li><a id="uf2-link" class="button" download>Download the firmware file</a> <span id="uf2-size" class="small"></span></li>
+      <li>Drag the downloaded <code>.uf2</code> file onto that drive. The board copies it, restarts by itself and
+        the drive disappears. Done.</li>
+    </ol>
+    <details>
+      <summary>Which nRF52840 file is mine?</summary>
+      <p>Open <code>INFO_UF2.TXT</code> on the board's drive. If it says <code>SoftDevice: S140 6.x</code>, pick the
+        first nRF52840 entry; with <code>S140 7.x</code> (Seeed XIAO nRF52840), the second. A wrong file does no
+        harm: the board just does not start the bridge, and you can copy the right one.</p>
+    </details>
+  </section>
+
+  <section id="step4" aria-labelledby="h4" hidden>
+    <h2 id="h4"><span class="num">4</span> Get the pairing passkey</h2>
+    <p>The phone app asks for a six-digit passkey the first time it pairs with the bridge. The bridge never
+      sends it over Bluetooth, only over this cable. Leave the board plugged in and click:</p>
+    <button id="passkey-button" class="big secondary">Show my passkey</button>
+    <p id="passkey" class="passkey" aria-live="polite" hidden></p>
+    <p id="passkey-status" class="small" aria-live="polite"></p>
+    <p>Then unplug the board, power it from any USB charger, and open the MeshBridge app → <strong>Bridge
+      board</strong> → <strong>Guided setup</strong> within two minutes. <span id="pair-hint"></span></p>
+  </section>
+</main>
+
+<footer>
+  <p class="small">The files on this page are the ones listed in <a href="firmware.json">firmware.json</a> with their
+    SHA-256 (also in <a href="SHA256SUMS">SHA256SUMS</a>). Flashing uses
+    <a href="https://github.com/esphome/esp-web-tools">ESP Web Tools</a> (Apache-2.0). Updates later come from the
+    phone app over Bluetooth.</p>
+</footer>
+</body>
+</html>

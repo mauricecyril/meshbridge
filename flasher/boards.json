@@ -1,0 +1,49 @@
+{
+  "_comment": "Boards shown by the web flasher and the phone app's USB flasher, in this order. 'slug' matches tools/build-esp32.sh and tools/build-nrf52840.sh. 'picture' is one of the drawings in flasher/img. 'pair' says how to open the bridge's pairing window on that board. 'boot' says how to force the chip into its USB download mode if flashing does not start.",
+  "groups": [
+    {"title": "ESP32-S3 boards (recommended)", "boards": [
+      {"slug": "m5stack_atoms3", "picture": "cube", "name": "M5Stack AtomS3 / AtomS3 Lite",
+       "pair": "Hold the top (screen) button for 1 second.",
+       "boot": "Hold the reset button on the side for 2 seconds until the green light shows, then try again."},
+      {"slug": "esp32s3", "picture": "devkit", "name": "ESP32-S3 DevKit and most plain ESP32-S3 boards",
+       "pair": "Hold the BOOT button for 1 second.",
+       "boot": "Hold BOOT, press and release RESET (or RST), then release BOOT."},
+      {"slug": "xiao_esp32s3", "picture": "xiao", "name": "Seeed XIAO ESP32S3",
+       "pair": "Hold the B (BOOT) button for 1 second.",
+       "boot": "Hold B (BOOT) while you plug in the USB cable."},
+      {"slug": "heltec_wifi_lora_32_v3", "picture": "heltec", "name": "Heltec WiFi LoRa 32 V3",
+       "pair": "Hold the PRG button for 1 second.",
+       "boot": "Hold PRG, press and release RST, then release PRG."}
+    ]},
+    {"title": "ESP32 boards", "boards": [
+      {"slug": "m5stack_atom", "picture": "cube", "name": "M5Stack Atom Lite / Atom Matrix",
+       "pair": "Hold the top button for 1 second.",
+       "boot": "Unplug, then plug in again and retry. Some USB cables only charge: try another cable."},
+      {"slug": "esp32", "picture": "devkit", "name": "ESP32 DevKit and most plain ESP32 boards",
+       "pair": "Hold the BOOT button for 1 second.",
+       "boot": "Hold BOOT, press and release EN (or RST), then release BOOT."},
+      {"slug": "m5stack_core", "picture": "core", "name": "M5Stack Core (Basic / Gray)",
+       "pair": "Hold button A for 1 second.",
+       "boot": "Unplug, then plug in again and retry."}
+    ]},
+    {"title": "ESP32-C3 and C6 boards", "boards": [
+      {"slug": "esp32c3", "picture": "devkit", "name": "ESP32-C3 DevKit and SuperMini boards",
+       "pair": "Hold the BOOT button for 1 second.",
+       "boot": "Hold BOOT while you plug in the USB cable."},
+      {"slug": "xiao_esp32c3", "picture": "xiao", "name": "Seeed XIAO ESP32C3",
+       "pair": "Hold the B (BOOT) button for 1 second.",
+       "boot": "Hold B (BOOT) while you plug in the USB cable."},
+      {"slug": "esp32c6", "picture": "devkit", "name": "ESP32-C6 DevKit and most plain ESP32-C6 boards",
+       "pair": "Hold the BOOT button for 1 second.",
+       "boot": "Hold BOOT while you plug in the USB cable."}
+    ]},
+    {"title": "nRF52840 boards (copy a file, no install button)", "boards": [
+      {"slug": "nrf52840-s140v6", "picture": "nrf", "name": "Heltec Mesh Node T1, T114, MeshPocket, RAK4631, LilyGO T-Echo, nice!nano",
+       "pair": "Press the reset button once (opens pairing for 2 minutes).",
+       "boot": "Double-tap the reset button quickly: a USB drive appears."},
+      {"slug": "nrf52840-s140v7", "picture": "xiao", "name": "Seeed XIAO nRF52840 (and the Wio-SX1262 kit)",
+       "pair": "Press the reset button once (opens pairing for 2 minutes).",
+       "boot": "Double-tap the reset button quickly: a USB drive appears."}
+    ]}
+  ]
+}

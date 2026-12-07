@@ -1,0 +1,51 @@
+# meshbridge configuration. Copy to /etc/meshbridge/config.toml (install.sh does this).
+# Every key is optional; the values shown are the defaults.
+
+[meshcore]
+# transport: "serial" (USB, needs "USB Serial Companion" firmware) or
+#            "ble" (Bluetooth, needs "BLE Companion" firmware). See docs/bluetooth.md.
+transport = "serial"
+# ble_address = "D4:8A:FC:11:22:33"   # for transport = "ble"; find it with --scan-ble
+# ble_pin = "123456"                  # optional MeshCore BLE PIN
+# "auto" probes every /dev/ttyUSB* and /dev/ttyACM* for a MeshCore USB companion.
+# To pin a port, use a /dev/serial/by-path/... link (stable per physical USB socket).
+port = "auto"
+baud = 115200
+
+[meshtastic]
+# transport: "serial" (USB) or "ble" (Bluetooth). USB and Bluetooth can be mixed.
+transport = "serial"
+# ble_address = "E8:31:CD:44:55:66"   # MAC address or the radio's Bluetooth name
+# "auto" = whichever serial port is not the MeshCore one.
+port = "auto"
+
+[bridge]
+tag_from_meshcore = "[MC]"     # prefix on messages relayed INTO Meshtastic
+tag_from_meshtastic = "[MT]"   # prefix on messages relayed INTO MeshCore
+meshtastic_name = "short"      # "short" (4-char) or "long" Meshtastic sender name
+max_name_chars = 20
+max_bytes_meshcore = 130       # longer messages are split into (1/n) parts; lowered automatically
+                               # if the MeshCore node name is long (firmware limit 160 incl. name)
+max_bytes_meshtastic = 200
+send_gap_meshcore = 3.0        # seconds between transmissions, protects airtime
+send_gap_meshtastic = 2.0
+sender_limit_per_min = 6       # per-sender flood limit, 0 disables
+dedupe_seconds = 600           # same sender + same text is relayed once per window
+relay_backlog = false          # true = also relay MeshCore messages queued while the bridge was offline
+ignore_prefixes = []           # e.g. ["!", "/"] to keep bot commands local
+log_messages = false           # true = write message text to the log (journald keeps it on disk)
+# Out-of-range numbers are clamped to safe limits (e.g. send gaps >= 1 s); the two tags
+# must be non-empty and different, because they are what stops relay loops.
+
+# One [[channels]] block per channel pair. Indexes are the slot numbers on each radio
+# (MeshCore 0 = "Public", Meshtastic 0 = primary channel, e.g. LongFast).
+# direction: "both", "mc_to_mt" or "mt_to_mc"
+[[channels]]
+meshcore = 0
+meshtastic = 0
+direction = "both"
+
+# [[channels]]
+# meshcore = 1
+# meshtastic = 1
+# direction = "both"

@@ -1,0 +1,6 @@
+# Restart the bridge when a USB serial radio is (re)plugged, so it reconnects
+# within seconds instead of waiting for the health check.
+# Covers CP210x (Heltec V3), CH340/CH9102, ESP32-S3 native USB boards, and
+# nRF52840 boards: 239a (Adafruit-style USB: RAK4631, Heltec T1/T114, T-Echo,
+# ProMicro) and 2886 (Seeed: XIAO nRF52840 kit, Wio Tracker).
+ACTION=="add", SUBSYSTEM=="tty", KERNEL=="ttyUSB*|ttyACM*", ATTRS{idVendor}=="10c4|1a86|303a|239a|2886", RUN+="/bin/systemctl --no-block try-restart meshbridge.service"

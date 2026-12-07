@@ -1,0 +1,16 @@
+# Passes every USB serial device through, so auto-detect and re-plugging work.
+services:
+  meshbridge:
+    build: .
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    group_add: ["20"]      # dialout GID on Debian/Ubuntu hosts; check with: getent group dialout
+    volumes:
+      - /dev:/dev
+      - ./bridge/config.example.toml:/config/config.toml:ro
+    device_cgroup_rules:
+      - "c 188:* rmw"   # ttyUSB
+      - "c 166:* rmw"   # ttyACM

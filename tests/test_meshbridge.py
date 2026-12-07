@@ -1,0 +1,549 @@
+"""Unit tests for meshbridge. No radios needed: both libraries are faked.
+
+Run:  python -m pytest -q tests/
+"""
+import asyncio
+import os
+import sys
+import types
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "bridge"))
+import meshbridge as mb  # noqa: E402
+
+
+# ------------------------------------------------------------------ pure helpers
+
+def test_split_short_untouched():
+    assert mb.split_utf8("hello", 50) == ["hello"]
+
+
+def test_split_respects_byte_limit_and_numbers_parts():
+    text = "word " * 100
+    parts = mb.split_utf8(text.strip(), 60)
+    assert len(parts) > 1
+    assert all(len(p.encode()) <= 60 for p in parts)
+    assert parts[0].endswith(f"(1/{len(parts)})")
+
+
+def test_split_multibyte_and_long_word():
+    text = "é" * 150  # 300 bytes, no spaces
+    parts = mb.split_utf8(text, 50)
+    assert all(len(p.encode()) <= 50 for p in parts)
+    assert "".join(p.rsplit(" (", 1)[0] for p in parts) == text
+
+
+def test_clean_strips_control_and_bidi():
+    dirty = "hi\x1b[31m‮evil\u0000\nthere\t"
+    out = mb.clean(dirty)
+    assert "\x1b" not in out and "‮" not in out and "\x00" not in out
+    assert out == "hi[31mevil there"
+
+
+def test_clean_truncates_names():
+    assert mb.clean("x" * 50, 20) == "x" * 20
+
+
+def test_deduper_normalises():
+    d = mb.Deduper(60)
+    d.add("Hello   World")
+    assert "hello world" in d
+    assert "other" not in d
+
+
+def test_rate_limiter():
+    r = mb.RateLimiter(3)
+    assert [r.allow("a") for _ in range(4)] == [True, True, True, False]
+    assert r.allow("b")
+    assert all(mb.RateLimiter(0).allow("a") for _ in range(100))
+
+
+def test_load_config_merges(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[bridge]\ntag_from_meshcore = "<<"\n[[channels]]\nmeshcore = 2\nmeshtastic = 1\n')
+    cfg = mb.load_config(str(p))
+    assert cfg["bridge"]["tag_from_meshcore"] == "<<"
+    assert cfg["bridge"]["max_bytes_meshcore"] == 130  # default kept
+    assert cfg["channels"] == [{"meshcore": 2, "meshtastic": 1, "direction": "both"}]
+
+
+def test_load_config_rejects_bad_direction(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[[channels]]\nmeshcore = 0\nmeshtastic = 0\ndirection = "sideways"\n')
+    with pytest.raises(SystemExit):
+        mb.load_config(str(p))
+
+
+def test_defaults_not_mutated(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[bridge]\nsend_gap_meshcore = 9\n')
+    mb.load_config(str(p))
+    assert mb.DEFAULTS["bridge"]["send_gap_meshcore"] == 3.0
+
+
+# ------------------------------------------------------------------ bridge flows
+
+def make_bridge(**bridge_over):
+    cfg = mb.load_config(None)
+    cfg["bridge"].update(bridge_over)
+    cfg["channels"] = [{"meshcore": 0, "meshtastic": 0, "direction": "both"},
+                       {"meshcore": 1, "meshtastic": 2, "direction": "mc_to_mt"}]
+    b = mb.Bridge(cfg)
+    b.mc_my_name = "BridgeMC"
+    b.mt_my_num = 0x1234
+    return b
+
+
+def mc_event(text, idx=0, ts=None):
+    import time
+    return types.SimpleNamespace(payload={"channel_idx": idx, "text": text,
+                                          "sender_timestamp": ts or int(time.time())})
+
+
+def drain(q):
+    out = []
+    while not q.empty():
+        out.append(q.get_nowait())
+    return out
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_mc_to_mt_prefixes_sender():
+    async def go():
+        b = make_bridge()
+        await b.on_mc_channel(mc_event("Alice: hello mesh"))
+        return drain(b.to_mt)
+    assert run(go()) == [(0, "[MC] Alice: hello mesh")]
+
+
+def test_mc_channel_mapping_and_unmapped():
+    async def go():
+        b = make_bridge()
+        await b.on_mc_channel(mc_event("Bob: on one", idx=1))
+        await b.on_mc_channel(mc_event("Bob: on five", idx=5))
+        return drain(b.to_mt)
+    assert run(go()) == [(2, "[MC] Bob: on one")]
+
+
+def test_mc_ignores_own_node_and_tagged_text():
+    async def go():
+        b = make_bridge()
+        await b.on_mc_channel(mc_event("BridgeMC: [MT] Carl: hi"))
+        await b.on_mc_channel(mc_event("Other: [MT] Carl: hi"))  # another bridge's relay
+        return drain(b.to_mt)
+    assert run(go()) == []
+
+
+def test_mc_drops_duplicates_from_same_sender_only():
+    async def go():
+        b = make_bridge()
+        await b.on_mc_channel(mc_event("Ann: same"))
+        await b.on_mc_channel(mc_event("Ann: same"))
+        await b.on_mc_channel(mc_event("Bob: same"))  # different person, same words: relayed
+        return drain(b.to_mt)
+    assert run(go()) == [(0, "[MC] Ann: same"), (0, "[MC] Bob: same")]
+
+
+def test_mc_long_message_is_split():
+    async def go():
+        b = make_bridge(max_bytes_meshtastic=60)
+        await b.on_mc_channel(mc_event("Ann: " + "lorem ipsum " * 20))
+        return drain(b.to_mt)
+    parts = run(go())
+    assert len(parts) > 1 and all(len(t.encode()) <= 60 for _, t in parts)
+
+
+def test_sender_flood_limit():
+    async def go():
+        b = make_bridge(sender_limit_per_min=2)
+        for i in range(5):
+            await b.on_mc_channel(mc_event(f"Spam: msg {i}"))
+        return drain(b.to_mt)
+    assert len(run(go())) == 2
+
+
+class FakeMT:
+    def __init__(self):
+        self.nodes = {"!abcd": {"user": {"shortName": "ABCD", "longName": "Alpha Bravo"}}}
+
+
+def mt_packet(text, frm=0xABCD, ch=0, to="^all"):
+    to_num = 0xFFFFFFFF if to == "^all" else 0x1234
+    p = {"from": frm, "fromId": "!abcd", "to": to_num, "toId": to, "decoded": {"text": text}}
+    if ch:
+        p["channel"] = ch
+    return p
+
+
+def test_mt_to_mc_flow_and_direction():
+    async def go():
+        b = make_bridge()
+        b.loop = asyncio.get_running_loop()
+        b.on_mt_text(mt_packet("hi from mt"), FakeMT())
+        b.on_mt_text(mt_packet("on ch2", ch=2), FakeMT())          # mc_to_mt only: not relayed back
+        b.on_mt_text(mt_packet("mine", frm=0x1234), FakeMT())      # own node
+        b.on_mt_text(mt_packet("dm", to="!1234"), FakeMT())        # direct message
+        b.on_mt_text(mt_packet("[MC] Alice: loop"), FakeMT())      # our own relay heard back
+        await asyncio.sleep(0.05)
+        return drain(b.to_mc)
+    assert run(go()) == [(0, "[MT] ABCD: hi from mt")]
+
+
+def test_mt_long_name_option_and_sanitising():
+    async def go():
+        b = make_bridge(meshtastic_name="long")
+        b.loop = asyncio.get_running_loop()
+        b.on_mt_text(mt_packet("x\x1b[2Jy"), FakeMT())
+        await asyncio.sleep(0.05)
+        return drain(b.to_mc)
+    assert run(go()) == [(0, "[MT] Alpha Bravo: x[2Jy")]
+
+
+def test_common_words_both_ways_are_not_blocked():
+    # "ok" from a MeshCore user must not stop a Meshtastic user's "ok"
+    async def go():
+        b = make_bridge()
+        b.loop = asyncio.get_running_loop()
+        await b.on_mc_channel(mc_event("Alice: ok"))
+        b.on_mt_text(mt_packet("ok"), FakeMT())
+        await asyncio.sleep(0.05)
+        return drain(b.to_mt), drain(b.to_mc)
+    assert run(go()) == ([(0, "[MC] Alice: ok")], [(0, "[MT] ABCD: ok")])
+
+
+def test_relayed_text_heard_back_is_dropped_by_tag():
+    async def go():
+        b = make_bridge()
+        b.loop = asyncio.get_running_loop()
+        await b.on_mc_channel(mc_event("Alice: ping"))
+        b.on_mt_text(mt_packet("[MC] Alice: ping"), FakeMT())  # our relay repeated back
+        await asyncio.sleep(0.05)
+        return drain(b.to_mc)
+    assert run(go()) == []
+
+
+def test_queue_overflow_drops_instead_of_blocking():
+    async def go():
+        b = make_bridge(sender_limit_per_min=0)
+        for i in range(80):
+            await b.on_mc_channel(mc_event(f"S{i}: m{i}"))
+        return b.to_mt.qsize()
+    assert run(go()) == 50
+
+
+def test_mt_lost_triggers_exit_code():
+    async def go():
+        b = make_bridge()
+        b.loop = asyncio.get_running_loop()
+        b.on_mt_lost()
+        await asyncio.sleep(0.01)
+        return b.stop.is_set(), b.exit_code
+    assert run(go()) == (True, 1)
+
+
+def test_split_caps_number_of_parts():
+    parts = mb.split_utf8("word " * 500, 60)
+    assert len(parts) == 9
+    assert all(len(p.encode()) <= 60 for p in parts)
+    assert "…" in parts[-1]
+
+
+# ------------------------------------------------------------------ end-to-end with fake radios
+
+def test_full_run_with_fake_radios(monkeypatch):
+    """Starts the real Bridge.run() against fake MeshCore and Meshtastic
+    objects, relays one message each way, then simulates an unplug."""
+    import meshcore
+    from meshcore import EventType
+    import meshtastic.serial_interface
+    from pubsub import pub
+    import threading
+
+    class Res:
+        def __init__(self, t, payload=None):
+            self.type, self.payload = t, payload or {}
+
+    class FakeCommands:
+        def __init__(self):
+            self.sent = []
+            self.backlog = [Res(EventType.CHANNEL_MSG_RECV, {"channel_idx": 0, "text": "Old: stale"})]
+
+        async def get_msg(self, timeout=None):
+            return self.backlog.pop() if self.backlog else Res(EventType.NO_MORE_MSGS)
+
+        async def get_channel(self, idx):
+            return Res(EventType.CHANNEL_INFO, {"channel_name": "Public"})
+
+        async def send_chan_msg(self, ch, text):
+            self.sent.append((ch, text))
+            return Res(EventType.MSG_SENT)
+
+        async def get_bat(self):
+            return Res(EventType.BATTERY, {"level": 4000})
+
+    class FakeMC:
+        def __init__(self):
+            self.commands = FakeCommands()
+            self.self_info = {"name": "B" * 60}
+            self.subs = {}
+
+        def subscribe(self, t, fn):
+            self.subs[t] = fn
+
+        async def start_auto_message_fetching(self):
+            pass
+
+        async def disconnect(self):
+            pass
+
+    fake_mc = FakeMC()
+
+    async def fake_create_serial(port, baud=115200, **kw):
+        return fake_mc
+
+    class FakeIface:
+        def __init__(self, devPath=None):
+            self.nodes = {"!abcd": {"user": {"shortName": "ABCD"}}}
+            self.isConnected = threading.Event()
+            self.isConnected.set()
+            self.sent = []
+
+        def getMyNodeInfo(self):
+            return {"num": 0x1234, "user": {"longName": "Bridge"}}
+
+        def sendText(self, text, channelIndex=0, wantAck=False):
+            self.sent.append((channelIndex, text))
+
+        def sendHeartbeat(self):
+            pass
+
+        def close(self):
+            pass
+
+    holder = {}
+
+    def make_iface(devPath=None):
+        holder["mt"] = FakeIface(devPath)
+        return holder["mt"]
+
+    monkeypatch.setattr(meshcore.MeshCore, "create_serial", staticmethod(fake_create_serial))
+    monkeypatch.setattr(meshtastic.serial_interface, "SerialInterface", make_iface)
+    monkeypatch.setattr(mb.os.path, "exists", lambda p: True)
+
+    cfg = mb.load_config(None)
+    cfg["meshcore"]["port"] = "/dev/fakeMC"
+    cfg["meshtastic"]["port"] = "/dev/fakeMT"
+    cfg["bridge"].update(send_gap_meshcore=0.01, send_gap_meshtastic=0.01)
+
+    async def go():
+        b = mb.Bridge(cfg)
+        task = asyncio.create_task(b.run())
+        for _ in range(100):
+            await asyncio.sleep(0.02)
+            if EventType.CHANNEL_MSG_RECV in fake_mc.subs and "mt" in holder:
+                break
+        # MeshCore -> Meshtastic
+        await fake_mc.subs[EventType.CHANNEL_MSG_RECV](types.SimpleNamespace(
+            payload={"channel_idx": 0, "text": "Alice: hello"}))
+        # Meshtastic -> MeshCore, through the real pubsub topic
+        pub.sendMessage("meshtastic.receive.text", packet={
+            "from": 0xABCD, "fromId": "!abcd", "to": 0xFFFFFFFF, "toId": "^all",
+            "decoded": {"text": "hi back"}}, interface=holder["mt"])
+        await asyncio.sleep(0.3)
+        # simulate unplug of the Meshtastic radio
+        pub.sendMessage("meshtastic.connection.lost", interface=holder["mt"])
+        code = await asyncio.wait_for(task, 5)
+        pub.unsubAll()
+        return code
+
+    code = run(go())
+    assert holder["mt"].sent == [(0, "[MC] Alice: hello")]
+    assert fake_mc.commands.sent == [(0, "[MT] ABCD: hi back")]
+    assert code == 1  # non-zero so systemd restarts us
+    # MeshCore direct messages are never even subscribed to
+    assert EventType.CONTACT_MSG_RECV not in fake_mc.subs
+    # 60-byte node name: 160 - 60 - 2 = 98-byte budget for MeshCore text
+    assert cfg["bridge"]["max_bytes_meshcore"] == 98
+
+
+# ------------------------------------------------------------------ memory / soak
+
+def test_caches_stay_bounded_under_flood():
+    d = mb.Deduper(ttl=3600, max_items=500)
+    r = mb.RateLimiter(5)
+    for i in range(20000):
+        d.add(f"unique message {i}")
+        r.allow(f"sender{i}")
+    assert len(d.seen) <= 500
+    assert len(r.hits) <= mb.RateLimiter.MAX_KEYS
+
+
+def test_soak_memory_is_stable():
+    """Push 30k messages each way through the real handlers and check that
+    traced Python memory does not keep growing (leak check)."""
+    import gc
+    import tracemalloc
+
+    async def go():
+        b = make_bridge(sender_limit_per_min=0)
+        b.loop = asyncio.get_running_loop()
+        fake = FakeMT()
+
+        async def batch(start, n):
+            for i in range(start, start + n):
+                await b.on_mc_channel(mc_event(f"User{i % 300}: message number {i} " + "x" * (i % 150)))
+                b.on_mt_text(mt_packet(f"reply {i} " + "y" * (i % 180), frm=i % 500), fake)
+                if i % 50 == 0:
+                    await asyncio.sleep(0)
+                    drain(b.to_mt)
+                    drain(b.to_mc)
+            await asyncio.sleep(0.01)
+            drain(b.to_mt)
+            drain(b.to_mc)
+
+        await batch(0, 5000)  # warm-up fills caches to their caps
+        gc.collect()
+        tracemalloc.start()
+        base = tracemalloc.get_traced_memory()[0]
+        await batch(5000, 25000)
+        gc.collect()
+        grown = tracemalloc.get_traced_memory()[0] - base
+        tracemalloc.stop()
+        return grown, len(b.dedupe.seen)
+
+    mb.log.disabled = True  # pytest keeps every log record in memory; don't count that
+    try:
+        grown, cached = run(go())
+    finally:
+        mb.log.disabled = False
+    assert cached <= 2000
+    assert grown < 512 * 1024, f"memory grew by {grown} bytes"
+
+
+
+# ------------------------------------------------------------------ config hardening
+
+def test_config_clamps_unsafe_numbers(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text("[bridge]\nsend_gap_meshcore = 0\nmax_bytes_meshtastic = 9999\nsender_limit_per_min = -5\n")
+    b = mb.load_config(str(p))["bridge"]
+    assert b["send_gap_meshcore"] == 1.0
+    assert b["max_bytes_meshtastic"] == 228
+    assert b["sender_limit_per_min"] == 0
+
+
+@pytest.mark.parametrize("tags", ['tag_from_meshcore = ""', 'tag_from_meshcore = "[X]"\ntag_from_meshtastic = "[X]"'])
+def test_config_rejects_empty_or_identical_tags(tmp_path, tags):
+    p = tmp_path / "c.toml"
+    p.write_text("[bridge]\n" + tags + "\n")
+    with pytest.raises(SystemExit):
+        mb.load_config(str(p))
+
+
+def test_config_rejects_bad_channel_slot(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text("[[channels]]\nmeshcore = 9\nmeshtastic = 0\n")
+    with pytest.raises(SystemExit):
+        mb.load_config(str(p))
+
+
+def test_message_text_not_logged_by_default(caplog):
+    import logging
+    async def go():
+        b = make_bridge()
+        with caplog.at_level(logging.INFO, logger="meshbridge"):
+            await b.on_mc_channel(mc_event("Alice: secret plans"))
+    run(go())
+    assert "secret plans" not in caplog.text
+    assert "MC ch0 -> MT ch0" in caplog.text
+
+
+# ------------------------------------------------------------------ Bluetooth (BLE) transport
+
+def test_ble_requires_address(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[meshcore]\ntransport = "ble"\n')
+    with pytest.raises(SystemExit):
+        mb.load_config(str(p))
+
+
+def test_bad_transport_rejected(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[meshtastic]\ntransport = "wifi"\n')
+    with pytest.raises(SystemExit):
+        mb.load_config(str(p))
+
+
+def test_mixed_ble_and_usb_port_detection(monkeypatch):
+    """MeshCore over Bluetooth + Meshtastic on USB: the one serial port is Meshtastic."""
+    cfg = mb.load_config(None)
+    cfg["meshcore"].update(transport="ble", ble_address="AA:BB:CC:DD:EE:FF")
+    monkeypatch.setattr(mb, "list_serial_ports", lambda: ["/dev/ttyUSB0"])
+    mc_port, mt_port = run(mb.Bridge(cfg).detect_ports())
+    assert (mc_port, mt_port) == ("", "/dev/ttyUSB0")
+
+
+def test_both_ble_needs_no_serial_ports(monkeypatch):
+    cfg = mb.load_config(None)
+    cfg["meshcore"].update(transport="ble", ble_address="AA:BB:CC:DD:EE:FF")
+    cfg["meshtastic"].update(transport="ble", ble_address="Meshtastic_1a2b")
+    monkeypatch.setattr(mb, "list_serial_ports", lambda: [])
+    assert run(mb.Bridge(cfg).detect_ports()) == ("", "")
+
+
+def test_ble_connect_uses_ble_apis(monkeypatch):
+    """connect_* call the libraries' Bluetooth constructors with the configured address/PIN."""
+    import meshcore
+    from meshcore import EventType
+    import meshtastic.ble_interface
+    import threading
+    calls = {}
+
+    class FakeCommands:
+        async def get_msg(self, timeout=None):
+            return types.SimpleNamespace(type=EventType.NO_MORE_MSGS, payload={})
+
+        async def get_channel(self, idx):
+            return types.SimpleNamespace(type=EventType.CHANNEL_INFO, payload={"channel_name": "Public"})
+
+    class FakeMC:
+        self_info = {"name": "BridgeMC"}
+        commands = FakeCommands()
+
+        def subscribe(self, *a):
+            pass
+
+        async def start_auto_message_fetching(self):
+            pass
+
+    async def fake_create_ble(address=None, pin=None, **kw):
+        calls["mc"] = (address, pin)
+        return FakeMC()
+
+    class FakeBLE:
+        def __init__(self, address=None):
+            calls["mt"] = address
+            self.isConnected = threading.Event()
+            self.nodes = {}
+
+        def getMyNodeInfo(self):
+            return {"num": 1, "user": {"longName": "Bridge"}}
+
+    monkeypatch.setattr(meshcore.MeshCore, "create_ble", staticmethod(fake_create_ble))
+    monkeypatch.setattr(meshtastic.ble_interface, "BLEInterface", FakeBLE)
+    cfg = mb.load_config(None)
+    cfg["meshcore"].update(transport="ble", ble_address="AA:BB:CC:DD:EE:FF", ble_pin=123456)
+    cfg["meshtastic"].update(transport="ble", ble_address="Meshtastic_1a2b")
+    b = mb.Bridge(cfg)
+
+    async def go():
+        await b.connect_meshcore("")
+        b.connect_meshtastic("")
+    run(go())
+    from pubsub import pub
+    pub.unsubAll()
+    assert calls == {"mc": ("AA:BB:CC:DD:EE:FF", "123456"), "mt": "Meshtastic_1a2b"}

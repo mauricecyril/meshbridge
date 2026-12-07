@@ -1,0 +1,140 @@
+// config.h: compile-time settings for meshbridge_ble.
+//
+// You can leave every radio setting empty here and set the radios later from
+// the phone app or the USB serial console ("runtime setup"), or fill them in
+// here so the bridge works straight after flashing ("preconfigured setup").
+// See docs/esp32-ble.md for both walk-throughs (docs/nrf52840.md for
+// nRF52840 boards: same settings).
+//
+// Do not commit your real addresses or PINs to a public fork.
+#pragma once
+#include "bridge_logic.h"
+
+// ---------------------------------------------------------------------------
+// The two radios (preconfigured setup)
+// ---------------------------------------------------------------------------
+// Bluetooth address of each radio, "AA:BB:CC:DD:EE:FF", or "" to set it at
+// runtime. Find it with the serial console's "scan" command, the phone app's
+// scan, or the radio's own app (Meshtastic: Settings > Bluetooth; it is also
+// shown on the Heltec screen on some firmware versions).
+#define MT_ADDRESS ""   // Meshtastic radio
+#define MC_ADDRESS ""   // MeshCore radio (BLE companion firmware)
+
+// Pairing PIN of each radio: six digits (e.g. 123456), or -1 for none.
+//   Meshtastic: Settings > Bluetooth > Pairing mode. "Fixed PIN" (default
+//     123456) is the easiest; with "Random PIN" leave -1 here and type the
+//     PIN shown on the radio's screen when the bridge asks (console or app).
+//     "No PIN" needs no PIN at all.
+//   MeshCore: the companion firmware's BLE PIN (default 123456, or the one
+//     shown on the radio's screen / set in the MeshCore app).
+// The PIN is only needed the first time; after that the radio and the bridge
+// remember each other ("bonding").
+#define MT_PIN -1
+#define MC_PIN -1
+
+// ---------------------------------------------------------------------------
+// Channel pairs: { MeshCore slot, Meshtastic slot, direction }
+// ---------------------------------------------------------------------------
+// MeshCore slot 0 = Public; Meshtastic slot 0 = primary channel (e.g. LongFast).
+// Direction: DIR_BOTH, DIR_MC_TO_MT (MeshCore -> Meshtastic only) or DIR_MT_TO_MC.
+// Unlisted channels are never bridged, and direct messages never are.
+static const ChannelPair DEFAULT_CHANNEL_PAIRS[] = {
+  {0, 0, DIR_BOTH},
+  // {1, 2, DIR_MC_TO_MT},   // example: MeshCore slot 1 -> Meshtastic slot 2, one way
+};
+
+// ---------------------------------------------------------------------------
+// Runtime control (phone app and serial console)
+// ---------------------------------------------------------------------------
+// 1 = the phone app can connect to the bridge to set radios, PINs and
+// channel pairs and to watch its status. 0 = no control service at all
+// (settings come only from this file and the serial console).
+#define ENABLE_BLE_CONTROL 1
+
+// 1 = text commands on the USB serial port (115200 baud). Anyone with a
+// cable can then change the settings; set 0 for a sealed install.
+#define ENABLE_SERIAL_CONSOLE 1
+
+// Six-digit passkey the phone must type to pair with the bridge, or -1 to
+// pick a random one on first boot. The random passkey is printed on the USB
+// serial console at every boot and with the "passkey" console command; it
+// is never sent over Bluetooth. Don't use 000000 or 123456.
+#define CONTROL_PASSKEY -1
+
+// New phones can pair only while the pairing window is open: for this many
+// seconds after every start (power-on or reset button), after holding
+// PAIR_BUTTON_PIN for 1 s, or after the "pairing" command. Phones paired
+// earlier can always reconnect.
+#define PAIRING_WINDOW_SECONDS 120
+
+// The button that opens the pairing window (hold 1 s). Picked from the board
+// you select in the Arduino IDE / arduino-cli; set your own GPIO (or -1 for
+// none) by replacing the whole #if block with one #define.
+// -1 = none: the window also opens at every start (power-on or reset button).
+#if defined(NRF52840_XXAA)
+// nRF52840: the chip's GPIO number, port * 32 + pin (P1.10 = 42, P0.02 = 2).
+//   Heltec Mesh Node T1, Heltec T114, LilyGO T-Echo   42  (user button, P1.10)
+//   Heltec MeshPocket (V1 and V2)                      42  (user button, P1.10; its "RST"
+//                                                          button may not restart the chip)
+//   XIAO nRF52840 + Wio-SX1262 kit                     2   (button on the Wio board, D0 = P0.02)
+//   RAK4631 on a base board, plain XIAO, ProMicro      -1  (no user button)
+// The prebuilt UF2 files use -1, which is safe on every board.
+#define PAIR_BUTTON_PIN -1
+#elif defined(ARDUINO_M5STACK_ATOMS3)
+#define PAIR_BUTTON_PIN 41     // M5Stack AtomS3 / AtomS3 Lite: the screen / top button
+#elif defined(ARDUINO_M5STACK_ATOM) || defined(ARDUINO_M5STACK_CORE)
+#define PAIR_BUTTON_PIN 39     // M5Stack Atom Lite / Matrix: top button; M5Stack Core: button A
+#elif defined(ARDUINO_M5STACK_STICKC_PLUS2)
+#define PAIR_BUTTON_PIN 37     // M5StickC Plus2: button A (front)
+#elif defined(ARDUINO_M5STACK_STAMP_C3)
+#define PAIR_BUTTON_PIN 3      // M5Stamp C3: the button
+#elif defined(ARDUINO_M5STACK_CORES3)
+#define PAIR_BUTTON_PIN -1     // M5Stack CoreS3: touch only; use power-on, the app or "pairing"
+#elif defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C6) || defined(CONFIG_IDF_TARGET_ESP32H2)
+#define PAIR_BUTTON_PIN 9      // BOOT button on ESP32-C3 / C6 / H2 boards (M5Stack NanoC6 too)
+#else
+#define PAIR_BUTTON_PIN 0      // BOOT button on ESP32 and ESP32-S3 dev boards, M5Stamp S3
+#endif
+
+// ---------------------------------------------------------------------------
+// Firmware updates from the phone app (docs/firmware-updates.md)
+// ---------------------------------------------------------------------------
+// After an update over Bluetooth (ESP32), the new firmware is on probation:
+// the app confirms it when it reconnects. If nobody confirms it within this
+// many minutes, or it crashes or restarts before that, the bridge goes back
+// to the firmware it had before. 0 = never roll back on a timer (crashes
+// before confirmation still roll back).
+#define OTA_CONFIRM_MINUTES 10
+
+// Updates the bridge cannot check a signature for (builds without a release
+// key in ota_key.h, and every nRF52840 board, whose bootloader installs any
+// package) also need someone at the board: they can only start within this
+// many minutes of switching it on, pressing its reset button, holding the
+// pair button for 1 s, or typing "ota allow" on the USB console. So knowing
+// the passkey alone is not enough to replace the firmware. 0 = no such check.
+#define OTA_OWNER_MINUTES 5
+
+// ---------------------------------------------------------------------------
+// Bridge behaviour (same meaning as in the other meshbridge variants)
+// ---------------------------------------------------------------------------
+static const char TAG_FROM_MC[] = "[MC]";  // prefix on messages going INTO Meshtastic
+static const char TAG_FROM_MT[] = "[MT]";  // prefix on messages going INTO MeshCore
+static const size_t MAX_BYTES_MC = 130;    // MeshCore channel text budget
+static const size_t MAX_BYTES_MT = 200;    // Meshtastic text budget
+static const size_t MAX_NAME_BYTES = 20;   // sender names are cut to this
+static const uint8_t MT_HOP_LIMIT = 3;     // hop limit for messages we send into Meshtastic
+static const uint32_t GAP_MC_MS = 3000;    // minimum time between MeshCore transmissions
+static const uint32_t GAP_MT_MS = 2000;    // minimum time between Meshtastic transmissions
+static const uint32_t DEDUPE_MS = 10UL * 60 * 1000;  // same sender+text relayed once per 10 min
+static const uint32_t WDT_SECONDS = 30;    // hardware watchdog: reboot if loop() stalls
+
+// ---------------------------------------------------------------------------
+// Self-recovery (see "How it recovers" in docs/esp32-ble.md)
+// ---------------------------------------------------------------------------
+// The radio links reconnect by themselves, forever, with a pause of 2 s growing
+// to 60 s between tries. As a last resort the bridge reboots itself when:
+static const uint32_t STUCK_REBOOT_MINUTES = 60;     // a chosen radio has been unreachable this long (0 = never)
+static const uint32_t LOW_HEAP_REBOOT_BYTES = 20000; // free memory stayed below this for a minute (0 = never)
+// It never does so while a phone is connected. After any power loss or
+// reboot it starts bridging again by itself with its saved settings and
+// pairings; nothing needs to be re-entered.

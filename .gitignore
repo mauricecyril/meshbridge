@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+build/
+*.img
+*.img.xz
+config.toml
+dietpi/dietpi-wifi.txt
+.env
+
+# Release signing keys (tools/sign-firmware.py keygen): never commit them
+*.pem

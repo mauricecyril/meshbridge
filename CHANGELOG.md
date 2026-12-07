@@ -1,0 +1,126 @@
+# Changelog
+
+All notable changes. The project is pre-1.0: settings and behaviour may still change.
+
+## Unreleased
+
+### Security and stability
+- Bluetooth bridge: failed phone pairings are counted in flash; after 3, a random passkey is
+  replaced and a fixed one stops accepting new phones until the pair button or console reopens
+  pairing (each failed passkey-entry pairing reveals bits of the passkey). Guessable passkeys
+  are refused. The ESP32's first random passkey is picked once Bluetooth runs (true hardware
+  randomness).
+- Bluetooth bridge: phone bonds made without the passkey are deleted at once; a radio with a
+  stored PIN must authenticate with it (new failure code `not_secure`); numeric comparison with
+  radios is refused; old radio keys are deleted only after 3 refused pairings in a row.
+- Bluetooth bridge: the event queue keeps room for connection events, and a missed phone
+  disconnect is noticed within 5 s (the phone slot could stay blocked until a reboot).
+- Text cleaning (all variants): also removes C1 controls, soft hyphen, word joiner and other
+  invisible characters; the ESP32 code now decodes UTF-8 strictly (fuzzing found that bytes
+  around a removed bidi character could join into a new one) and never ends text mid-character.
+- Python bridge: text with lone surrogates no longer crashes the relay; every part of a split
+  message carries the tag and sender; config type errors are reported instead of crashing.
+- Wired ESP32 sketch: rebuilt on the shared, heap-free `bridge_logic.h` (no Arduino `String`),
+  skips Meshtastic backlog until its config download completes, drops cut-off frames.
+- Installer: the config file is always `root:meshbridge 0640`; the DietPi first-boot script no
+  longer leaves a world-readable copy. systemd unit: `ProtectProc`, `RemoveIPC`.
+- CI: libFuzzer + sanitizer fuzzing of the ESP32 parsers, a host soak test of the wired
+  sketch, Hypothesis fuzz tests (Python), randomised parser tests (app), `pip-audit`,
+  OSV-Scanner for the app; the APK release step runs in its own job, the only one with write
+  access.
+
+### Changed
+- Docs: README beginner quick start in four steps, a Downloads table (firmware, web flasher,
+  APK), the button rule for unsigned updates, the bridge board's security in short, how to
+  turn on signed firmware, and what CI checks; SECURITY.md covers firmware updates and the web
+  flasher.
+- Hardware prices are now general ranges for the US, Canada and the UK / Europe, with a
+  band table (915 vs 868 MHz).
+- Hardware list now covers radios beyond Heltec: Seeed XIAO + Wio-SX1262 kits, RAK4631,
+  LilyGO T3-S3 / T-Beam / T-Echo and SenseCAP T1000-E, with which setups each suits.
+- More radios from the Meshtastic device list (Heltec V4/T114/Tracker, Wio Tracker L1,
+  RAK WisMesh, Elecrow ThinkNode, B&Q Station G2/Nano G2 Ultra, LilyGO T-Deck).
+- M5Stack CardputerZero (Raspberry Pi CM0 handheld) listed as a Pi/Linux bridge host.
+- ESP32 bridge boards: recommend a plain ESP32-S3 or M5Stack device (no LoRa needed).
+- The project is marked as an unsupported proof of concept: no issue tracker or support
+  requests; issue templates removed. Forks welcome.
+
+### Added
+- Firmware updates from the phone app over Bluetooth (Android and iOS). ESP32 bridges write the
+  new firmware into a spare app slot and roll back by themselves if it fails or isn't confirmed
+  within 10 minutes; nRF52840 bridges restart into their bootloader's Bluetooth update mode.
+  Only the paired phone can update; SHA-256 checked over every byte; release builds signed
+  with ECDSA P-256 accept only updates signed for their board. Updates the bridge can't verify
+  (unsigned builds, nRF52840) also need someone at the board in the last 5 minutes (power-on,
+  reset, pair button, or `ota allow` on the console). New `ota` commands, an OTA data
+  characteristic, and `board=`, `ota=`, `signed=` in `hello`. Firmware version 0.2.0.
+- Phone app: guided **Update bridge firmware** screen (newest from GitHub or a file, progress,
+  plain-language recovery), **Firmware settings** (repository, tag, optional token for
+  private repositories), and **Make a new bridge board**: first install on a blank ESP32 over a
+  USB-OTG cable (Android only; iOS has no USB serial access). The app now uses the internet,
+  only for firmware downloads from GitHub.
+- Web flasher (`flasher/`): pick your board from pictures and press Install in Chrome or Edge
+  (ESP Web Tools, pinned and vendored), then read the pairing passkey from the page; nRF52840
+  UF2 steps.
+- CI builds the Bluetooth bridge for 10 ESP32 boards and both nRF52840 bootloader types, and
+  on `main` publishes the `firmware-test-build` pre-release (firmware, `firmware.json`,
+  manifests, `SHA256SUMS`, the web flasher as a zip). Optional GitHub Pages deploy
+  (`ENABLE_PAGES`). Signing with the `FIRMWARE_SIGNING_KEY` secret.
+- Tools: `build-esp32.sh`, `make-release.py`, `sign-firmware.py`, `build-flasher-site.sh`,
+  `ci-signing-key.sh`, with pytest tests. Guide: docs/firmware-updates.md.
+- nRF52840 support (proof of concept, untested on hardware). The Bluetooth bridge
+  (`esp32/meshbridge_ble`) now also builds for nRF52840 boards (Heltec Mesh Node T1, T114 and MeshPocket,
+  Seeed XIAO nRF52840 and its Wio-SX1262 kit, RAK4631, T-Echo) with the n-able core: same
+  relay rules, phone-app setup, USB console and self-recovery. Chip-specific code moved into
+  `platform.h`/`platform.cpp`. `tools/build-nrf52840.sh` and CI build UF2 files for S140 v6
+  and v7 bootloaders; `tools/hex2uf2.py` converts HEX to UF2. docs/nrf52840.md covers the
+  bridge on nRF52840 and nRF52840 radios in every setup.
+- Phone app: the bridge screen is now *Bridge board* (ESP32-S3 or nRF52840) and shows the
+  board's chip; boot reasons `reset_button` and `software_reset` explained.
+- udev rule also restarts the bridge when an nRF52840 radio (USB vendor 239a or 2886) is plugged in.
+- Python bridge for Pi/Linux/Docker: two-way channel relay, `[MC]`/`[MT]` tags, loop and
+  duplicate protection, per-sender rate limit, message splitting, auto-detection of radios,
+  health checks with systemd watchdog, `--list-ports`, `--list-channels`.
+- `install.sh` for any systemd Linux (x86_64, arm64), hardened service, udev replug restart.
+- Raspberry Pi image builder on DietPi (Pi Zero 2 W, 3, 4, 5) and manual first-boot files.
+- Docker image and compose file.
+- ESP32 bridge sketch using the MeshCore companion protocol and the Meshtastic client API,
+  with configurable channel pairs.
+- Flutter phone app (Android, iOS) bridging over Bluetooth LE.
+- CI: pytest, bandit, shellcheck, ESP32 compile, protobuf host test, Flutter analyze/test.
+- Docs: README guide with diagrams, relay-rules spec, architecture, hardware, security,
+  troubleshooting, contributing.
+
+- Pi/Linux bridge over Bluetooth LE: `transport = "ble"` per radio (USB and Bluetooth can be
+  mixed), `--scan-ble`, `install.sh --with-ble`, image builder `--ble`, docs/bluetooth.md.
+
+- ESP32 Bluetooth bridge (setup F, `esp32/meshbridge_ble`): an ESP32-S3 pairs with both radios
+  over Bluetooth LE using their PINs and bridges them; radios, PINs and channel pairs can be
+  preconfigured in `config.h` or set at runtime from the phone app or a USB serial console;
+  auto-reconnect with backoff; host tests with sanitizers; docs/esp32-ble.md. Not yet tested on
+  real radios.
+- Phone app: *ESP32 bridge* screen to remote-control setup F (choose the bridge, scan for and
+  choose radios through it, enter PINs, edit channel pairs, see status).
+- Phone app: **guided setup** for the ESP32 Bluetooth bridge: connect, pair the Meshtastic
+  radio, pair the MeshCore radio, channel pairs, test message. Live pairing progress, PIN
+  prompts for radios that show their PIN, plain-language failure help with Try again / Change
+  PIN / Choose another radio; *Pair now* / *Pair again* on the bridge screen.
+- ESP32 Bluetooth bridge: `pair <mt|mc>` (pair from scratch), `test` (test message into both
+  meshes) and `fail <mt|mc> <code> <text>` lines with stable failure codes.
+- Docs: guided setup walkthrough with screenshots rendered from the app (`docs/img/`).
+- ESP32 Bluetooth bridge self-recovery: 4 s link-loss detection, automatic re-pairing when a
+  radio forgot its pairing, last-resort self-restart when a radio stays unreachable for an hour
+  or memory runs low (never while a phone is connected), and the reason for the last start
+  (`boot=` in `stats`, shown in the app).
+- CI builds the Android APK and keeps it as a downloadable artifact.
+- ESP32 Bluetooth bridge runs on any Bluetooth-LE ESP32, no LoRa board needed (recommended:
+  M5Stack AtomS3 Lite or an ESP32-S3 DevKit; also ESP32, ESP32-C3/C6, M5Stack Atom/Core);
+  pairing button picked per board; CI compiles it for AtomS3, ESP32 and ESP32-C3 too.
+
+### Security
+- ESP32 Bluetooth bridge control service requires an authenticated (passkey) bond, new phones
+  can pair only in a short window, radio PINs are write-only.
+- Direct messages are never relayed by any version.
+- Config values are clamped; empty or identical tags are rejected.
+- Message text is not logged by default.
+- Image builder never takes secrets on the command line and fails closed without a checksum.

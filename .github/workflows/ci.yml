@@ -1,0 +1,295 @@
+# Runs on every push and pull request: Python tests, shell lint, ESP32 and nRF52840 compile,
+# plus the security and stability checks: dependency audits, sanitizer builds, fuzzing of
+# every parser that reads radio data, and a soak test of the wired ESP32 firmware.
+#
+# It also builds the firmware for every board, the web flasher and the phone app.
+# On main it also publishes two pre-releases (moving their tags to the commit):
+#   firmware-test-build   firmware for every board, firmware.json (what the
+#                         phone app updates from), ESP Web Tools manifests,
+#                         SHA256SUMS and the web flasher as a zip
+#   android-test-build    the phone app (APK)
+# and, if the repository variable ENABLE_PAGES is "true", deploys the web
+# flasher to GitHub Pages (Pages needs a public repository, or a paid plan for
+# a private one).
+#
+# Signing: if the FIRMWARE_SIGNING_KEY secret is set, builds on main put its
+# public half into the firmware (ota_key.h) and sign every update file. Those
+# bridges then only install updates signed with that key. Pull requests and
+# other branches never see the secret and build unsigned firmware.
+# See docs/firmware-updates.md.
+#
+# Third-party actions are pinned to a commit (the tag is in the comment), because
+# the files they handle get signed and published; GitHub's own actions/* use tags.
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+env:
+  ESP32_CORE: "esp32:esp32@3.3.4"     # rollback settings checked for this version
+  NIMBLE: "NimBLE-Arduino@2.6.0"
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r bridge/requirements.txt pytest bandit hypothesis pip-audit cryptography
+      # Includes tests/test_fuzz.py: property-based fuzzing of the text handling.
+      - run: python -m pytest -q tests/
+      - run: bandit -q -r bridge tools -lll   # fail on high-severity findings only
+      # Known vulnerabilities in the bridge's dependencies (and theirs).
+      - run: pip-audit -r bridge/requirements.txt
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: shellcheck install.sh tools/*.sh dietpi/*.sh
+  esp32:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Host test of the protobuf helpers (sanitizers on)
+        run: |
+          g++ -std=c++17 -Wall -fsanitize=address,undefined -I esp32/meshbridge_esp32 \
+              esp32/tests/test_protobuf_lite.cpp -o /tmp/pbtest && /tmp/pbtest
+      - name: Host test of the BLE bridge's rules, formats and input checks (sanitizers on)
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -I esp32/meshbridge_ble \
+              esp32/tests/test_ble_bridge_logic.cpp -o /tmp/bletest && /tmp/bletest
+      - name: Both sketches use the same protobuf_lite.h and bridge_logic.h
+        run: |
+          cmp esp32/meshbridge_esp32/protobuf_lite.h esp32/meshbridge_ble/protobuf_lite.h
+          cmp esp32/meshbridge_esp32/bridge_logic.h esp32/meshbridge_ble/bridge_logic.h
+      - name: No heap use in the wired sketch (Arduino String fragments the heap over time)
+        run: "! grep -nE '\\bString\\b|\\bmalloc\\(|\\bnew ' esp32/meshbridge_esp32/meshbridge_esp32.ino"
+      - name: Soak test of the wired sketch on the host (simulated weeks of traffic, sanitizers on)
+        run: |
+          g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+              -I esp32/tests/shim -I esp32/meshbridge_esp32 esp32/tests/soak_uart_sketch.cpp -o /tmp/soak
+          /tmp/soak 2000000
+      - name: Fuzz the radio, text and command parsers (libFuzzer, sanitizers on)
+        run: |
+          clang++ -std=c++17 -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
+              -I esp32/meshbridge_ble esp32/tests/fuzz_parsers.cpp -o /tmp/fuzz_parsers
+          mkdir -p /tmp/corpus
+          /tmp/fuzz_parsers -max_total_time=180 -timeout=10 -rss_limit_mb=1024 /tmp/corpus esp32/tests/fuzz_corpus
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-crash
+          path: crash-*
+          if-no-files-found: ignore
+      - name: Fuzz the firmware-update protocol for 60 s (libFuzzer, sanitizers on)
+        run: |
+          clang++ -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
+              -I esp32/meshbridge_ble esp32/tests/fuzz_ota.cpp -o /tmp/fuzz_ota
+          /tmp/fuzz_ota -max_total_time=60 -print_final_stats=1
+      - uses: arduino/setup-arduino-cli@b3cda96fddef6af6c56b4c5efb5c47e2357935db  # v2.1.0
+      - name: Install the ESP32 core and NimBLE
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install "$ESP32_CORE"
+          arduino-cli lib install "$NIMBLE"
+      - name: Compile the LoRa sketch (meshbridge_esp32)
+        run: |
+          arduino-cli compile --fqbn esp32:esp32:esp32s3 esp32/meshbridge_esp32
+          arduino-cli compile --fqbn esp32:esp32:heltec_wifi_lora_32_V3 esp32/meshbridge_esp32
+      - run: pip install cryptography
+      - name: Release key (main only, if the FIRMWARE_SIGNING_KEY secret is set)
+        env:
+          SIGNING_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.FIRMWARE_SIGNING_KEY || '' }}
+        run: tools/ci-signing-key.sh header
+      - name: Build the Bluetooth bridge for every ESP32 board
+        run: tools/build-esp32.sh build/esp32 "0.2.0+g${GITHUB_SHA::7}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meshbridge-esp32-bin
+          path: build/esp32/
+          retention-days: 30
+  nrf52840:
+    # The same Bluetooth bridge sketch built for nRF52840 boards (n-able core),
+    # as UF2 files for both bootloader types. Download them from the run's
+    # "Artifacts" (meshbridge-nrf52840-uf2).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: arduino/setup-arduino-cli@b3cda96fddef6af6c56b4c5efb5c47e2357935db  # v2.1.0
+      - run: pip install adafruit-nrfutil cryptography
+      - name: Release key (main only, if the FIRMWARE_SIGNING_KEY secret is set)
+        env:
+          SIGNING_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.FIRMWARE_SIGNING_KEY || '' }}
+        run: tools/ci-signing-key.sh header
+      - run: tools/build-nrf52840.sh build/nrf52840 "0.2.0+g${GITHUB_SHA::7}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meshbridge-nrf52840-uf2
+          path: |
+            build/nrf52840/*.uf2
+            build/nrf52840/*-dfu.zip
+            build/nrf52840/*.json
+          retention-days: 30
+  release:
+    # Collects the firmware into one release folder (firmware.json, manifests,
+    # SHA256SUMS), signs the update files if the key is set (main only) and
+    # builds the web flasher. Download both from the run's "Artifacts".
+    needs: [esp32, nrf52840]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # only used to refresh the "firmware-test-build" pre-release on main
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - run: pip install cryptography
+      - uses: actions/download-artifact@v5
+        with:
+          name: meshbridge-esp32-bin
+          path: build/esp32
+      - uses: actions/download-artifact@v5
+        with:
+          name: meshbridge-nrf52840-uf2
+          path: build/nrf52840
+      - name: Release folder (signed on main if FIRMWARE_SIGNING_KEY is set)
+        env:
+          SIGNING_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.FIRMWARE_SIGNING_KEY || '' }}
+        run: |
+          tools/ci-signing-key.sh release --esp32 build/esp32 --nrf build/nrf52840 \
+            --version "0.2.0+g${GITHUB_SHA::7}" --out build/release --repo "$GITHUB_REPOSITORY"
+          (cd build/release && sha256sum -c --quiet SHA256SUMS)
+      - name: Web flasher
+        run: |
+          tools/build-flasher-site.sh build/release build/site
+          (cd build/site && zip -qr ../meshbridge-web-flasher.zip .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meshbridge-firmware-release
+          path: build/release/
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meshbridge-web-flasher
+          path: build/site/
+          include-hidden-files: true
+          retention-days: 30
+      - name: Move the firmware-test-build tag to this commit (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          git tag -f firmware-test-build "$GITHUB_SHA"
+          git push -f origin refs/tags/firmware-test-build
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          tag_name: firmware-test-build
+          name: Firmware test build (latest main)
+          prerelease: true
+          make_latest: false
+          overwrite_files: true
+          body: |
+            Bridge firmware built from the latest commit on main, for testing. Not tested on real radios.
+            - First install of an ESP32: unzip meshbridge-web-flasher.zip and follow its README, or use the
+              hosted web flasher if this repository has one (see docs/firmware-updates.md).
+            - First install of an nRF52840: the .uf2 file for your bootloader (see docs/nrf52840.md).
+            - Updates: the phone app reads firmware.json here and does the rest.
+            Check downloads with `sha256sum -c SHA256SUMS`.
+          files: |
+            build/release/*
+            build/meshbridge-web-flasher.zip
+      - uses: actions/upload-pages-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ENABLE_PAGES == 'true'
+        with:
+          path: build/site
+  pages:
+    # Off unless the repository variable ENABLE_PAGES is "true" (Settings >
+    # Secrets and variables > Actions > Variables), and Pages is set to
+    # "GitHub Actions" (Settings > Pages).
+    needs: release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ENABLE_PAGES == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
+  flutter:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2  # v2.23.0
+        with:
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze
+      # Includes test/fuzz_parsers_test.dart: randomised input to every parser.
+      - run: flutter test
+      # Known vulnerabilities in the app's dependencies (pubspec.lock).
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: OSV scan of pubspec.lock
+        run: |
+          go install github.com/google/osv-scanner/v2/cmd/osv-scanner@latest
+          "$(go env GOPATH)/bin/osv-scanner" scan source --lockfile=pubspec.lock
+      # Test build of the Android app. Download it from the run's "Artifacts".
+      # Signed with the debug key (see android/app/build.gradle.kts): fine for
+      # testing, not for a store.
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: flutter build apk --release
+      - run: mv build/app/outputs/flutter-apk/app-release.apk build/meshbridge-mobile.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meshbridge-mobile-apk
+          path: mobile/build/meshbridge-mobile.apk
+          retention-days: 30
+  android-test-build:
+    # On main, attach the APK to the "android-test-build" pre-release, so it
+    # can be downloaded straight to a phone (Releases page; no zip). A job of
+    # its own so that only this step, which runs no third-party build code,
+    # gets a token that can write to the repository.
+    needs: flutter
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: meshbridge-mobile-apk
+          path: apk
+      - name: Move the android-test-build tag to this commit
+        run: |
+          git tag -f android-test-build "$GITHUB_SHA"
+          git push -f origin refs/tags/android-test-build
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          tag_name: android-test-build
+          name: Android test build (latest main)
+          prerelease: true
+          make_latest: false
+          body: |
+            The phone app built from the latest commit on main, for testing. Not a store release:
+            signed with a debug key, and not tested on real radios. Install: download
+            meshbridge-mobile.apk on the phone and open it (allow "install unknown apps").
+            See mobile/README.md.
+          files: apk/meshbridge-mobile.apk
