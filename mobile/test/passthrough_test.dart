@@ -183,9 +183,11 @@ void main() {
   test('settings needed, written back without touching the rest', () {
     final (ra, rb) = radios();
     var x = PtChanges.needed(ra, {1}, {1});
-    expect((x.conflict, x.mqtt, x.lora, x.channels), (null, true, false, {1}));
+    expect((x.conflict, x.mqtt, x.lora), (null, true, false));
+    expect(x.channels, {1});
     x = PtChanges.needed(rb, {2}, {2});
-    expect((x.mqtt, x.lora, x.channels), (true, true, {2}));
+    expect((x.mqtt, x.lora), (true, true));
+    expect(x.channels, {2});
     expect(PtChanges.needed(ra, {7}, {}).conflict, 'channel_unknown');
 
     // Read the written MQTT settings back the way the radio would.
