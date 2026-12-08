@@ -271,7 +271,7 @@ class MtEnvelope {
 
   bool get isDm => channelId == ptDmChannel;
 
-  /// Only "<root>/2/e/<channel>/<gateway>" topics carry encrypted packets.
+  /// Only `<root>/2/e/<channel>/<gateway>` topics carry encrypted packets.
   /// Null for anything else: map reports, JSON, plaintext, malformed data.
   static MtEnvelope? parse(String topic, Uint8List data) {
     if (!topic.contains('/2/e/')) return null;
