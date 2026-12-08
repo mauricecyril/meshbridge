@@ -12,6 +12,12 @@ can set it up two ways:
 
 Source: [`esp32/meshbridge_ble/`](../esp32/meshbridge_ble/).
 
+> **Two Meshtastic meshes instead?** The same firmware can bridge two Meshtastic radios on
+> different presets or frequency slots (e.g. LongFast and LongTurbo): choose
+> *Meshtastic ⇄ Meshtastic* in step 3 of the guided setup, or type `mode mt-mt` on the console.
+> Everything below applies, with "Meshtastic A" in the Meshtastic place and "Meshtastic B" in the
+> MeshCore place. See [meshtastic-to-meshtastic.md](meshtastic-to-meshtastic.md).
+
 > **nRF52840 boards** (Heltec Mesh Node T1 or T114, Seeed XIAO nRF52840, RAK4631, T-Echo) run the
 > same firmware: flash a ready-made UF2 file and set it up exactly as described here. See
 > [nrf52840.md](nrf52840.md) for which file and how to build it.
@@ -353,10 +359,11 @@ channel pair exists; afterwards it stays available as *Open* (e.g. to swap a rad
 |---|---|---|
 | 1. Before you start | checklist: bridge powered, radios' Bluetooth on, radios disconnected from other phones | read it, tap **Start** |
 | 2. Connect to the bridge | *Choose* → **MeshBridge-xxxx**; the phone asks for a passkey | type the bridge's control passkey (from its serial console or `CONTROL_PASSKEY`). New phones can pair only in the **pairing window**: 2 minutes after power-on, or after holding **BOOT** for 1 second |
-| 3. Pair the Meshtastic radio | the bridge scans (not the phone) and lists radios with signal bars | tap your radio, pick **Fixed PIN** (type it, default `123456`), **PIN on screen** or **No PIN**, then **Pair with …**. A live checklist shows *Looking for the radio → Connecting → Pairing (PIN check) → Getting ready → Connected* |
-| 4. Pair the MeshCore radio | same as step 3 | same; MeshCore needs *Companion – BLE* firmware |
-| 5. Channels | your channel pairs | **Add the usual pair: Public ⇄ primary** (MeshCore 0 ⇄ Meshtastic 0, both ways), or add your own. Nothing is bridged until a pair exists. DMs are never bridged |
-| 6. Send a test message | **Send test message** | the bridge sends `meshbridge: test message from the bridge` into both meshes on the first pair and shows where it went. Check it arrives in the Meshtastic and MeshCore apps on other devices |
+| 3. What do you want to bridge? | **MeshCore ⇄ Meshtastic** or **Meshtastic ⇄ Meshtastic** | keep the first for a MeshCore and a Meshtastic radio. Pick the second for two Meshtastic radios on different presets (e.g. LongFast and LongTurbo); the bridge restarts and the app reconnects. Older firmware has only the first |
+| 4. Pair the Meshtastic radio (radio A) | the bridge scans (not the phone) and lists radios with signal bars | tap your radio, pick **Fixed PIN** (type it, default `123456`), **PIN on screen** or **No PIN**, then **Pair with …**. A live checklist shows *Looking for the radio → Connecting → Pairing (PIN check) → Getting ready → Connected* |
+| 5. Pair the MeshCore radio (or Meshtastic radio B) | same as step 4 | same; MeshCore needs *Companion – BLE* firmware |
+| 6. Channels | your channel pairs | **Add the usual pair: Public ⇄ primary** (MeshCore 0 ⇄ Meshtastic 0, both ways), or add your own. Nothing is bridged until a pair exists. DMs are never bridged |
+| 7. Send a test message | **Send test message** | the bridge sends `meshbridge: test message from the bridge` into both meshes on the first pair and shows where it went. Check it arrives in the Meshtastic and MeshCore apps on other devices |
 
 When a radio uses **PIN on screen** (Meshtastic *Random PIN*, or a MeshCore companion with a
 display), the app pops up *"… radio PIN needed"* the moment the radio asks: type the PIN shown
@@ -374,7 +381,8 @@ pauses, so a radio that was just switched off comes back without you doing anyth
 | ![Step 6: the test message reached both meshes](img/setup-7-test.png) | ![The ESP32 bridge screen afterwards](img/bridge-screen.png) | |
 
 (Screenshots are rendered from the app's code against a simulated bridge, see
-`mobile/test/screenshots_test.dart`; they are not photos of real radios.)
+`mobile/test/screenshots_test.dart`; they are not photos of real radios. They were made before
+the "What do you want to bridge?" step was added, so their step numbers are one lower.)
 
 ### Without the guided setup
 
@@ -438,7 +446,8 @@ Replies are `ok <command>` or `err <command> <reason>`, plus data lines.
 | Command | What it does |
 |---|---|
 | `help` | list commands |
-| `status` | `hello`, both `radio` lines, every `chan` pair, `chan-end`, `stats` (counters, free memory, uptime, pairing window, `boot=` reason for the last start) |
+| `status` | `hello` (with `mode=mc-mt` or `mode=mt-mt`), both `radio` lines, every `chan` pair, `chan-end`, `stats` (counters, free memory, uptime, pairing window, `boot=` reason for the last start) |
+| `mode` / `mode <mc-mt\|mt-mt>` | show / change what is bridged: MeshCore ⇄ Meshtastic, or two Meshtastic radios. Changing it forgets the radio in the `mc` slot, resets the pairs to `0 0 both` and restarts. In `mt-mt` the `mt` slot is Meshtastic radio A and the `mc` slot radio B; `a` / `b` and the directions `a2b` / `b2a` are accepted too, and `chan add` takes radio B's slot (0-7) first. See [meshtastic-to-meshtastic.md](meshtastic-to-meshtastic.md) |
 | `scan [seconds]` | bridge scans for Meshtastic / MeshCore radios (1–30 s, default 10); prints `found <address> <mt\|mc> <rssi> <name>` then `scan done` |
 | `radio <mt\|mc> <address> [pin]` | choose a radio (and its 6-digit PIN). Changing the address forgets the old radio's pairing and PIN |
 | `radio <mt\|mc> none` | forget the radio |

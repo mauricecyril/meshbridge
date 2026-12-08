@@ -26,7 +26,9 @@ class RemoteUuids {
 /// Protocol version this app understands (the bridge's "hello ... proto=N").
 const int remoteProtocolVersion = 1;
 
-/// Which radio a line or command is about.
+/// Which radio slot a line or command is about. In Meshtastic-to-Meshtastic
+/// mode the "mt" slot is Meshtastic radio A and the "mc" slot radio B (the
+/// protocol keeps the slot names); see [labelIn].
 enum RemoteRadioId {
   meshtastic('mt', 'Meshtastic'),
   meshcore('mc', 'MeshCore');
@@ -34,6 +36,12 @@ enum RemoteRadioId {
   final String tag;
   final String label;
   const RemoteRadioId(this.tag, this.label);
+
+  /// The radio's name when the bridge runs in [mode].
+  String labelIn(BridgeMode mode) => this == meshtastic ? mode.meshtasticName : mode.otherName;
+
+  /// True if this slot holds a Meshtastic radio in [mode].
+  bool isMeshtasticIn(BridgeMode mode) => this == meshtastic || mode.twoMeshtastic;
 
   static RemoteRadioId? parse(String s) => switch (s) {
     'mt' => meshtastic,
@@ -112,6 +120,10 @@ class RemoteHello extends RemoteLine {
   /// True if the bridge only installs firmware signed with its release key.
   final bool signedOnly;
 
+  /// What the bridge connects, or null for older firmware that only does
+  /// MeshCore-Meshtastic (and has no "mode" command).
+  final BridgeMode? mode;
+
   const RemoteHello(
     this.protocol,
     this.firmware, [
@@ -119,6 +131,7 @@ class RemoteHello extends RemoteLine {
     this.board,
     this.otaMode = OtaMode.none,
     this.signedOnly = false,
+    this.mode,
   ]);
 
   /// [chip] the way people write it, e.g. "ESP32-S3" or "nRF52840".
@@ -366,6 +379,7 @@ RemoteLine parseRemoteLine(String line) {
         board != null && isValidBoardName(board) ? board : null,
         OtaMode.parse(kv['ota']),
         kv['signed'] == '1',
+        BridgeMode.parse(kv['mode']),
       );
     case 'ota' when words.length >= 2:
       switch (words[1]) {
@@ -502,6 +516,11 @@ class RemoteCommand {
 
   static Uint8List clearPairs() => _line('chan clear');
 
+  /// Switch what the bridge connects. If it changes, the bridge forgets the
+  /// second radio, resets the channel pairs to primary <-> primary and
+  /// restarts.
+  static Uint8List setMode(BridgeMode m) => _line('mode ${m.word}');
+
   /// Pair with the radio again from scratch, right now.
   static Uint8List pair(RemoteRadioId r) => _line('pair ${r.tag}');
 
@@ -556,14 +575,15 @@ class FailureHelp {
 
   const FailureHelp(this.title, this.advice, {this.aboutPin = false, this.aboutReach = false});
 
-  static FailureHelp forCode(String code, RemoteRadioId radio) {
-    final name = radio.label;
-    final otherApp = radio == RemoteRadioId.meshtastic ? 'the Meshtastic app' : 'the MeshCore app';
+  static FailureHelp forCode(String code, RemoteRadioId radio, [BridgeMode mode = BridgeMode.meshcoreMeshtastic]) {
+    final name = radio.labelIn(mode);
+    final isMt = radio.isMeshtasticIn(mode);
+    final otherApp = isMt ? 'the Meshtastic app' : 'the MeshCore app';
     return switch (code) {
       'not_found' => FailureHelp(
         'The bridge can\'t see the $name radio',
         'Make sure the radio is switched on and its Bluetooth is on'
-            '${radio == RemoteRadioId.meshtastic ? ' (and Wi-Fi is off: it turns Bluetooth off)' : ''}. '
+            '${isMt ? ' (and Wi-Fi is off: it turns Bluetooth off)' : ''}. '
             'Disconnect it from $otherApp or switch your phone\'s Bluetooth off for a moment: a radio '
             'talks to only one device at a time. Move it closer to the bridge.',
         aboutReach: true,
@@ -577,7 +597,7 @@ class FailureHelp {
       'wrong_pin' || 'pair_failed' => FailureHelp(
         'The $name radio refused to pair',
         'Usually the PIN is wrong. Check it in $otherApp '
-            '${radio == RemoteRadioId.meshtastic ? '(Settings › Bluetooth › Pairing mode; Fixed PIN default 123456)' : '(BLE PIN, default 123456)'}'
+            '${isMt ? '(Settings › Bluetooth › Pairing mode; Fixed PIN default 123456)' : '(BLE PIN, default 123456)'}'
             ', or pick "PIN on screen" and type what the radio shows. If the radio was reset since it last '
             'paired with the bridge, tap Try again: it pairs from scratch.',
         aboutPin: true,
@@ -597,7 +617,7 @@ class FailureHelp {
       ),
       'wrong_firmware' => FailureHelp(
         'That device isn\'t a $name radio the bridge can use',
-        radio == RemoteRadioId.meshcore
+        !isMt
             ? 'The MeshCore radio needs the "Companion – BLE" firmware (not USB-serial or repeater). '
                   'Flash it with the MeshCore web flasher, or choose another device.'
             : 'Choose a radio running Meshtastic firmware with Bluetooth enabled.',

@@ -1,5 +1,7 @@
-// Wires the two radio links, the bridge rules and the transmit queues
-// together, and exposes state to the UI.
+// Wires the radio links, the bridge rules and the transmit queues together,
+// and exposes state to the UI. Two of the three links are used: Meshtastic
+// plus MeshCore, or (Meshtastic-to-Meshtastic mode) Meshtastic A plus
+// Meshtastic B.
 
 import 'dart:async';
 import 'dart:collection';
@@ -29,6 +31,9 @@ class BridgeController extends ChangeNotifier {
   late final MeshtasticLink meshtastic;
   late final MeshCoreLink meshcore;
 
+  /// Meshtastic radio B, used in Meshtastic-to-Meshtastic mode only.
+  late final MeshtasticLink meshtasticB;
+
   /// Whether to drive the native keep-alive service and BLE permissions.
   /// False in tests.
   final bool usePlatform;
@@ -42,11 +47,21 @@ class BridgeController extends ChangeNotifier {
     meshcore = MeshCoreLink(ble: transport, log: _log)
       ..onChannelMessage = _onMeshCoreMessage
       ..onStateChanged = _onLinkState;
+    meshtasticB = MeshtasticLink(ble: transport, log: _log, label: 'Meshtastic B')
+      ..onText = _onMeshtasticBText
+      ..onStateChanged = _onLinkState;
   }
 
   BridgeConfig config = const BridgeConfig();
   SavedRadio? meshtasticRadio;
   SavedRadio? meshcoreRadio;
+  SavedRadio? meshtasticBRadio;
+
+  BridgeMode get mode => config.mode;
+
+  /// The radio that is not radio A / the Meshtastic radio, in this mode.
+  SavedRadio? get otherRadio => mode.twoMeshtastic ? meshtasticBRadio : meshcoreRadio;
+  RadioLink get otherLink => mode.twoMeshtastic ? meshtasticB : meshcore;
   bool running = false;
 
   /// True while start() or stop() is in progress; both are ignored then, so
@@ -55,10 +70,10 @@ class BridgeController extends ChangeNotifier {
 
   BridgeCore? _core;
   SendQueue? _toMeshtastic;
-  SendQueue? _toMeshcore;
+  SendQueue? _toMeshcore; // in Meshtastic-to-Meshtastic mode: to radio B
 
   int relayedToMeshtastic = 0;
-  int relayedToMeshcore = 0;
+  int relayedToMeshcore = 0; // in Meshtastic-to-Meshtastic mode: to radio B
   int dropped = 0;
 
   // In-memory only, bounded. Never written to disk.
@@ -75,10 +90,11 @@ class BridgeController extends ChangeNotifier {
     config = await _store.config();
     meshtasticRadio = await _store.meshtastic();
     meshcoreRadio = await _store.meshcore();
+    meshtasticBRadio = await _store.meshtasticB();
     if (usePlatform) BackgroundService.setStopHandler(() => unawaited(stop()));
     notifyListeners();
     // Resume after the system restarted the app while the bridge was on.
-    if (await _store.wasRunning() && meshtasticRadio != null && meshcoreRadio != null) {
+    if (await _store.wasRunning() && meshtasticRadio != null && otherRadio != null) {
       final err = await start();
       if (err != null) _log('Could not resume: $err');
     }
@@ -94,6 +110,19 @@ class BridgeController extends ChangeNotifier {
     meshcoreRadio = r;
     await _store.saveMeshcore(r);
     notifyListeners();
+  }
+
+  Future<void> setMeshtasticBRadio(SavedRadio r) async {
+    meshtasticBRadio = r;
+    await _store.saveMeshtasticB(r);
+    notifyListeners();
+  }
+
+  /// Switches between MeshCore-Meshtastic and Meshtastic-Meshtastic. Only
+  /// while stopped. Channel pairs start over with primary to primary.
+  Future<void> setMode(BridgeMode m) async {
+    if (running || busy || m == mode) return;
+    await updateConfig(config.withMode(m));
   }
 
   Future<void> updateConfig(BridgeConfig c) async {
@@ -119,7 +148,8 @@ class BridgeController extends ChangeNotifier {
   }
 
   Future<String?> _start() async {
-    final mtRadio = meshtasticRadio, mcRadio = meshcoreRadio;
+    final mtRadio = meshtasticRadio, mcRadio = otherRadio;
+    final twoMt = mode.twoMeshtastic;
     if (mtRadio == null || mcRadio == null) return 'Choose both radios first.';
     if (mtRadio.id == mcRadio.id) return 'The two radios must be different devices.';
     if (config.channels.isEmpty) return 'Add at least one channel pair.';
@@ -145,17 +175,24 @@ class BridgeController extends ChangeNotifier {
       gap: Duration(milliseconds: config.sendGapMeshtasticMs),
       log: _log,
     );
-    _toMeshcore = SendQueue(
-      send: (m) => meshcore.send(m.channel, m.text),
-      isReady: () => meshcore.isReady,
-      gap: Duration(milliseconds: config.sendGapMeshcoreMs),
-      log: _log,
-    );
+    _toMeshcore = twoMt
+        ? SendQueue(
+            send: (m) => meshtasticB.send(m.channel, m.text),
+            isReady: () => meshtasticB.isReady,
+            gap: Duration(milliseconds: config.sendGapMeshtasticMs),
+            log: _log,
+          )
+        : SendQueue(
+            send: (m) => meshcore.send(m.channel, m.text),
+            isReady: () => meshcore.isReady,
+            gap: Duration(milliseconds: config.sendGapMeshcoreMs),
+            log: _log,
+          );
     running = true;
     await _store.setRunning(true);
-    _log('Bridge started');
+    _log(twoMt ? 'Bridge started (Meshtastic A ⇄ Meshtastic B)' : 'Bridge started');
     await meshtastic.start(mtRadio.id);
-    await meshcore.start(mcRadio.id);
+    await (twoMt ? meshtasticB.start(mcRadio.id) : meshcore.start(mcRadio.id));
     notifyListeners();
     return null;
   }
@@ -175,6 +212,7 @@ class BridgeController extends ChangeNotifier {
     running = false;
     await meshtastic.stop();
     await meshcore.stop();
+    await meshtasticB.stop();
     _toMeshtastic?.dispose();
     _toMeshcore?.dispose();
     _toMeshtastic = _toMeshcore = null;
@@ -203,9 +241,22 @@ class BridgeController extends ChangeNotifier {
     final core = _core;
     if (core == null) return;
     if (backlog && !config.relayBacklog) return;
+    _relayMeshtastic(m, heardByB: false);
+  }
+
+  void _onMeshtasticBText(MtText m, bool backlog) {
+    if (_core == null || !mode.twoMeshtastic) return;
+    if (backlog && !config.relayBacklog) return;
+    _relayMeshtastic(m, heardByB: true);
+  }
+
+  void _relayMeshtastic(MtText m, {required bool heardByB}) {
+    final core = _core!;
     core.meshtasticSelfNum = meshtastic.myNodeNum;
+    core.meshtasticBSelfNum = meshtasticB.myNodeNum;
     core.meshcoreSelfName = meshcore.selfName; // sets the MeshCore text budget
-    final (short, long) = meshtastic.namesOf(m.from);
+    final link = heardByB ? meshtasticB : meshtastic; // each radio knows its own mesh's names
+    final (short, long) = link.namesOf(m.from);
     final d = core.fromMeshtastic(
       from: m.from,
       to: m.to,
@@ -213,9 +264,15 @@ class BridgeController extends ChangeNotifier {
       text: m.text,
       shortName: short,
       longName: long,
+      heardByB: heardByB,
     );
     if (d.dropReason == 'direct message') return; // DMs to the bridge node are private: not even logged
-    _record('Meshtastic ch${m.channel}', d, (o) => _toMeshcore?.add(o) ?? false);
+    final source = mode.twoMeshtastic ? (heardByB ? 'Meshtastic B' : 'Meshtastic A') : 'Meshtastic';
+    _record(
+      '$source ch${m.channel}',
+      d,
+      (o) => (o.target == Mesh.meshtastic ? _toMeshtastic : _toMeshcore)?.add(o) ?? false,
+    );
   }
 
   void _record(String source, Decision d, bool Function(Outgoing) enqueue) {
@@ -234,7 +291,7 @@ class BridgeController extends ChangeNotifier {
       }
       if (queued < d.out.length) dropped++;
       _log(
-        '$source -> ${d.out.first.target.name} ch${d.out.first.channel}: ${d.out.first.text}'
+        '$source -> ${_meshName(d.out.first.target)} ch${d.out.first.channel}: ${d.out.first.text}'
         '${d.out.length > 1 ? ' (+${d.out.length - 1} parts)' : ''}',
       );
     }
@@ -243,9 +300,15 @@ class BridgeController extends ChangeNotifier {
 
   // ------------------------------------------------------------------ status
 
+  String _meshName(Mesh m) => switch (m) {
+    Mesh.meshcore => 'MeshCore',
+    Mesh.meshtastic => mode.meshtasticName,
+    Mesh.meshtasticB => 'Meshtastic B',
+  };
+
   void _onLinkState() {
     if (meshtastic.isReady) _toMeshtastic?.kick();
-    if (meshcore.isReady) _toMeshcore?.kick();
+    if (otherLink.isReady) _toMeshcore?.kick();
     if (running && usePlatform) {
       final text = statusLine;
       if (text != _lastNotification) {
@@ -263,7 +326,8 @@ class BridgeController extends ChangeNotifier {
     LinkState.retrying => 'reconnecting',
   };
 
-  String get statusLine => 'Meshtastic ${describe(meshtastic.state)} · MeshCore ${describe(meshcore.state)}';
+  String get statusLine =>
+      '${mode.meshtasticName} ${describe(meshtastic.state)} · ${mode.otherName} ${describe(otherLink.state)}';
 
   void _log(String text) {
     final t = text.length > 300 ? '${text.substring(0, 300)}…' : text;
@@ -286,6 +350,7 @@ class BridgeController extends ChangeNotifier {
     unawaited(stop());
     meshtastic.onStateChanged = null;
     meshcore.onStateChanged = null;
+    meshtasticB.onStateChanged = null;
     super.dispose();
   }
 }

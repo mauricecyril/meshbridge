@@ -3,6 +3,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/bridge_core.dart';
 import '../core/remote_proto.dart';
 
 /// Where a radio is in the bridge's connect-and-pair sequence, as a short
@@ -74,11 +75,19 @@ class FailureCard extends StatelessWidget {
   final VoidCallback? onRetry;
   final VoidCallback? onChangePin;
   final VoidCallback? onChooseOther;
-  const FailureCard({super.key, required this.failure, this.onRetry, this.onChangePin, this.onChooseOther});
+  final BridgeMode mode;
+  const FailureCard({
+    super.key,
+    required this.failure,
+    this.onRetry,
+    this.onChangePin,
+    this.onChooseOther,
+    this.mode = BridgeMode.meshcoreMeshtastic,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final help = FailureHelp.forCode(failure.code, failure.radio);
+    final help = FailureHelp.forCode(failure.code, failure.radio, mode);
     final cs = Theme.of(context).colorScheme;
     return Card(
       color: cs.errorContainer,
@@ -133,7 +142,14 @@ class PinDialog extends StatefulWidget {
   final RemoteRadioId radio;
   final bool optional;
   final bool prompt; // the radio is waiting for it right now
-  const PinDialog({super.key, required this.radio, this.optional = false, this.prompt = false});
+  final BridgeMode mode;
+  const PinDialog({
+    super.key,
+    required this.radio,
+    this.optional = false,
+    this.prompt = false,
+    this.mode = BridgeMode.meshcoreMeshtastic,
+  });
 
   @override
   State<PinDialog> createState() => _PinDialogState();
@@ -149,7 +165,7 @@ class _PinDialogState extends State<PinDialog> {
     super.dispose();
   }
 
-  String get _help => widget.radio == RemoteRadioId.meshtastic
+  String get _help => widget.radio.isMeshtasticIn(widget.mode)
       ? 'Meshtastic: Settings › Bluetooth › Pairing mode. Fixed PIN (default 123456) is easiest; '
             'with Random PIN, the PIN shows on the radio\'s screen while it pairs.'
       : 'MeshCore companion: the BLE PIN shown on the radio\'s screen or set in the MeshCore app '
@@ -159,7 +175,11 @@ class _PinDialogState extends State<PinDialog> {
   Widget build(BuildContext context) {
     final valid = isValidPin(_text.text) || (widget.optional && _text.text.isEmpty);
     return AlertDialog(
-      title: Text(widget.prompt ? '${widget.radio.label} radio PIN needed' : '${widget.radio.label} pairing PIN'),
+      title: Text(
+        widget.prompt
+            ? '${widget.radio.labelIn(widget.mode)} radio PIN needed'
+            : '${widget.radio.labelIn(widget.mode)} pairing PIN',
+      ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,

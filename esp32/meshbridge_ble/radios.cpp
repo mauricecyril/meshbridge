@@ -1,5 +1,10 @@
 // radios.cpp: the bridge as a Bluetooth central, connected to both radios.
 //
+// Two slots, "mt" and "mc" (RadioId). In the default mode the "mc" slot is a
+// MeshCoreLink; in Meshtastic-to-Meshtastic mode it is a second
+// MeshtasticLink (radio B). The mode is read once at start; changing it
+// restarts the bridge (see the "mode" command), so a link never changes kind.
+//
 // Each radio has a RadioLink that walks through these states:
 //
 //   OFF ──(address set)──► WAITING ──(backoff over)──► SEARCHING (scan for its address)
@@ -154,7 +159,7 @@ class RadioLink : public NimBLEClientCallbacks {
     io.action = BLE_SM_IOACT_INPUT;
     io.passkey = pin;
     ble_sm_inject_io(m_pendingHandle, &io);
-    out(TO_ALL, "log %s: PIN entered", radioName(m_id));
+    out(TO_ALL, "log %s: PIN entered", radioName(m_id, g_settings.mode));
   }
 
   void statusLine(uint8_t sinks) {
@@ -252,7 +257,7 @@ class RadioLink : public NimBLEClientCallbacks {
         if (m_state != LINK_SECURING) break;
         out(TO_ALL, "pin-needed %s", radioTag(m_id));
         out(TO_SERIAL, "%s radio asks for its pairing PIN: type  pin %s 123456  (the PIN on its screen)",
-            radioName(m_id), radioTag(m_id));
+            radioName(m_id, g_settings.mode), radioTag(m_id));
         break;
       case EV_RADIO_DISCONNECTED:
         if (e.seq != m_seq || m_state < LINK_SECURING) break;
@@ -303,7 +308,7 @@ class RadioLink : public NimBLEClientCallbacks {
       m_refusals = 0;
       NimBLEDevice::deleteBond(m_peer);
       out(TO_ALL, "log %s: the radio seems to have forgotten the pairing; pairing again from scratch",
-          radioName(m_id));
+          radioName(m_id, g_settings.mode));
     }
     if (m_state == LINK_CONNECTING) m_client->cancelConnect();  // stop a pending attempt
     releasePairing();
@@ -407,7 +412,9 @@ class RadioLink : public NimBLEClientCallbacks {
 // "more FromRadio waiting".
 class MeshtasticLink : public RadioLink {
  public:
-  MeshtasticLink() : RadioLink(RADIO_MT, MT_SERVICE) {}
+  explicit MeshtasticLink(RadioId id) : RadioLink(id, MT_SERVICE) {}
+
+  uint32_t myNum() const { return m_myNum; }
 
   bool send(uint8_t channel, const char *text) {
     uint8_t buf[300];
@@ -439,6 +446,8 @@ class MeshtasticLink : public RadioLink {
 
   void resetProtocol() override {
     m_toRadio = m_fromRadio = nullptr;  // owned by the client; invalid after disconnect
+    // m_myNum is kept: it still names our node for the own-node check while
+    // the link reconnects (the other radio may still hear its last relays).
     m_drain = false;
     m_configDone = false;
   }
@@ -486,7 +495,7 @@ class MeshtasticLink : public RadioLink {
       case MT_TEXT:
         // Packets that arrive before the config download finished were
         // stored while nobody was connected: stale, so not relayed.
-        if (m_configDone) relayFromMeshtastic(ev, m_myNum, nameFor(ev.from));
+        if (m_configDone) relayFromMeshtastic(m_id, ev, nameFor(ev.from));
         break;
       default:
         break;
@@ -631,24 +640,38 @@ class MeshCoreLink : public RadioLink {
 // ---------------------------------------------------------------------------
 // Module interface
 // ---------------------------------------------------------------------------
-static MeshtasticLink s_mt;
+static MeshtasticLink s_mt(RADIO_MT);
 static MeshCoreLink s_mc;
-static RadioLink *linkFor(RadioId r) { return r == RADIO_MT ? (RadioLink *)&s_mt : (RadioLink *)&s_mc; }
+static MeshtasticLink s_mtB(RADIO_MC);  // radio B, Meshtastic-to-Meshtastic mode only
+static uint8_t s_mode = MODE_MC_MT;     // fixed at radiosBegin()
+static RadioLink *linkFor(RadioId r) {
+  if (r == RADIO_MT) return &s_mt;
+  return s_mode == MODE_MT_MT ? (RadioLink *)&s_mtB : (RadioLink *)&s_mc;
+}
+
+uint8_t radiosMode() { return s_mode; }
+
+bool isOwnMeshtasticNode(uint32_t num) {
+  if (num == 0) return false;
+  return num == s_mt.myNum() || (s_mode == MODE_MT_MT && num == s_mtB.myNum());
+}
 
 void radiosBegin() {
+  s_mode = g_settings.mode;
   NimBLEScan *scan = NimBLEDevice::getScan();
   scan->setScanCallbacks(&s_scanCallbacks, false);
   scan->setActiveScan(true);   // ask for scan responses: that is where names usually are
   scan->setMaxResults(0);      // don't keep a result list (memory); callbacks only
   scan->setInterval(100);
   scan->setWindow(60);         // leave airtime for the connected radios and the phone
+  // Only the two links of this mode get a Bluetooth client.
   s_mt.begin();
-  s_mc.begin();
+  linkFor(RADIO_MC)->begin();
 }
 
 void radiosPoll(uint32_t now) {
   s_mt.poll(now);
-  s_mc.poll(now);
+  linkFor(RADIO_MC)->poll(now);
   if (s_userScan && !scanning()) {
     s_userScan = false;
     out(TO_ALL, "scan done");
@@ -661,7 +684,7 @@ void radiosHandle(const Event &e) {
     if (s_userScan && strcmp(i->kind, "?") != 0)
       out(TO_ALL, "found %s %s %d %s", i->addr, i->kind, i->rssi, i->name[0] ? i->name : "-");
     s_mt.handle(e);
-    s_mc.handle(e);
+    linkFor(RADIO_MC)->handle(e);
     return;
   }
   if (e.kind == EV_SCAN_END) return;  // radiosPoll notices the scan stopped
@@ -670,7 +693,7 @@ void radiosHandle(const Event &e) {
 
 void radiosRestart(int which) {
   if (which != RADIO_MC) s_mt.restart();
-  if (which != RADIO_MT) s_mc.restart();
+  if (which != RADIO_MT) linkFor(RADIO_MC)->restart();
 }
 
 void radiosProvidePin(RadioId r, uint32_t pin) { linkFor(r)->providePin(pin); }
@@ -680,7 +703,8 @@ uint32_t meshcoreClock() { return s_mc.clock(); }
 
 bool radioSend(RadioId r, uint8_t channel, const char *text) {
   if (!radioReady(r)) return false;
-  return r == RADIO_MT ? s_mt.send(channel, text) : s_mc.send(channel, text);
+  if (r == RADIO_MT) return s_mt.send(channel, text);
+  return s_mode == MODE_MT_MT ? s_mtB.send(channel, text) : s_mc.send(channel, text);
 }
 
 bool radioHasAddress(RadioId r) { return linkFor(r)->hasAddress(); }

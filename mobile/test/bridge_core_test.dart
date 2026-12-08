@@ -17,6 +17,67 @@ void main() {
     String long = 'Alpha Bravo',
   }) => c.fromMeshtastic(from: from, to: to, channel: ch, text: text, shortName: short, longName: long);
 
+  group('Meshtastic-to-Meshtastic', () {
+    const two = BridgeConfig(
+      mode: BridgeMode.meshtasticMeshtastic,
+      channels: [
+        ChannelPair(meshcore: 0, meshtastic: 0),
+        ChannelPair(meshcore: 3, meshtastic: 1, direction: Direction.mtToMc), // A ch1 -> B ch3 only
+      ],
+    );
+    Decision b(BridgeCore c, String text, {int from = 0x4444, int ch = 0}) => c.fromMeshtastic(
+      from: from,
+      to: 0xFFFFFFFF,
+      channel: ch,
+      text: text,
+      shortName: 'WXYZ',
+      longName: 'Whiskey',
+      heardByB: true,
+    );
+
+    test('A goes to B with [MTA], B goes to A with [MTB]', () {
+      final c = core(two);
+      final toB = mt(c, 'from A');
+      expect(toB.out.single.target, Mesh.meshtasticB);
+      expect(texts(toB), [(0, '[MTA] ABCD: from A')]);
+      final toA = b(c, 'from B');
+      expect(toA.out.single.target, Mesh.meshtastic);
+      expect(texts(toA), [(0, '[MTB] WXYZ: from B')]);
+      expect(texts(mt(c, 'one way', ch: 1)), [(3, '[MTA] ABCD: one way')]);
+      expect(b(c, 'not back', ch: 3).dropReason, 'channel not mapped');
+    });
+
+    test('both radios count as our own, every bridge tag stops a loop', () {
+      final c = core(two)
+        ..meshtasticSelfNum = 0x2222
+        ..meshtasticBSelfNum = 0x3333;
+      expect(mt(c, 'x', from: 0x3333).dropReason, 'own radio');
+      expect(b(c, 'x', from: 0x2222).dropReason, 'own radio');
+      expect(b(c, '[MTA] ABCD: hi').dropReason, 'carries bridge tag');
+      expect(mt(c, '[MTB] WXYZ: hi').dropReason, 'carries bridge tag');
+      expect(mt(c, '[MC] Alice: hi').dropReason, 'carries bridge tag');
+      expect(c.fromMeshCore(channel: 0, raw: 'Alice: hi').dropReason, 'no MeshCore radio in this mode');
+    });
+
+    test('the same node heard on both meshes is relayed once', () {
+      final c = core(two);
+      expect(mt(c, 'overlap', from: 0x1111).relayed, isTrue);
+      expect(b(c, 'overlap', from: 0x1111).dropReason, 'duplicate');
+    });
+
+    test('radio B is ignored in MeshCore mode; config keeps the mode', () {
+      expect(b(core(), 'x').dropReason, 'no radio B in this mode');
+      final back = BridgeConfig.fromJson(two.toJson());
+      expect(back.mode, BridgeMode.meshtasticMeshtastic);
+      expect(back.channels, two.channels);
+      // MeshCore slots above 7 don't exist on a Meshtastic radio B.
+      final j = two.toJson()..['channels'] = [const ChannelPair(meshcore: 12, meshtastic: 0).toJson()];
+      expect(BridgeConfig.fromJson(j).channels, isEmpty);
+      expect(BridgeConfig.fromJson(const BridgeConfig().toJson()).mode, BridgeMode.meshcoreMeshtastic);
+      expect(two.withMode(BridgeMode.meshcoreMeshtastic).channels, const [ChannelPair(meshcore: 0, meshtastic: 0)]);
+    });
+  });
+
   test('MeshCore -> Meshtastic prefixes the sender', () {
     expect(texts(core().fromMeshCore(channel: 0, raw: 'Alice: hello mesh')), [(0, '[MC] Alice: hello mesh')]);
   });

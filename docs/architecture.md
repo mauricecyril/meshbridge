@@ -32,6 +32,13 @@ One `asyncio` program. The MeshCore library is async; the Meshtastic library run
 reader thread and publishes packets through PyPubSub, so its callbacks hop onto the event
 loop with `call_soon_threadsafe`.
 
+In Meshtastic-to-Meshtastic mode (`[bridge] mode = "meshtastic-meshtastic"`) there is no
+MeshCore connection: `detect_ports_mt_mt` resolves both ports, `connect_meshtastic` runs once
+for `[meshtastic]` (radio A, `self.mt`) and once for `[meshtastic_b]` (radio B, `self.mt_b`),
+`check_different_meshes` refuses two radios on the same LoRa settings, and `on_mt_text` tells
+the radios apart by the `interface` PyPubSub passes in (`_mt_relay` then picks the tag, target
+queue and channel map). Radio B has its own queue (`to_mt_b`) and sender task.
+
 ```mermaid
 flowchart TB
     subgraph start["Start-up (Bridge.run)"]
@@ -153,6 +160,13 @@ ESP32 cores and, through the n-able core, on the nRF52840. User guides:
 | `control.cpp` | BLE control service (authenticated only), pairing window, USB serial console, the command language |
 | `bridge_logic.h` | pure C++: sanitising, UTF-8 cuts, dedupe, outbox, channel pairs, Meshtastic and MeshCore message codecs |
 | `settings.h` | pure C++: `Settings`, defaults from config.h, validation, command argument checks |
+
+Two radio slots, `RADIO_MT` and `RADIO_MC`. `Settings.mode` (`MODE_MC_MT` / `MODE_MT_MT`) is
+read once at start: in `MODE_MT_MT` the `RADIO_MC` slot is a second `MeshtasticLink` (radio B)
+instead of the `MeshCoreLink`, and `relayFromMeshtastic` uses the slot that heard a packet to
+pick the direction. Changing the mode restarts the bridge, so a link never changes kind. The
+settings layout grew a `mode` byte (version 2); `settingsFromV1` converts saved version-1
+settings so an update keeps radios, PINs and pairs.
 
 NimBLE callbacks run on the Bluetooth task and only post fixed-size events to a FreeRTOS queue;
 `loop()` owns all state. Everything in the relay path uses fixed buffers. `bridge_logic.h`,

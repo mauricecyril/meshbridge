@@ -151,6 +151,33 @@ void main() {
     });
   });
 
+  group('Meshtastic-to-Meshtastic mode', () {
+    test('hello carries the mode; older firmware has none', () {
+      expect(
+        (parseRemoteLine('hello meshbridge-ble proto=1 fw=0.3.0 mode=mt-mt') as RemoteHello).mode,
+        BridgeMode.meshtasticMeshtastic,
+      );
+      expect(
+        (parseRemoteLine('hello meshbridge-ble proto=1 fw=0.3.0 mode=mc-mt') as RemoteHello).mode,
+        BridgeMode.meshcoreMeshtastic,
+      );
+      expect((parseRemoteLine('hello meshbridge-ble proto=1 fw=0.2.0') as RemoteHello).mode, isNull);
+      expect((parseRemoteLine('hello meshbridge-ble proto=1 fw=0.3.0 mode=bogus') as RemoteHello).mode, isNull);
+    });
+
+    test('slot names, commands and help follow the mode', () {
+      const two = BridgeMode.meshtasticMeshtastic;
+      expect(RemoteRadioId.meshcore.labelIn(two), 'Meshtastic B');
+      expect(RemoteRadioId.meshtastic.labelIn(two), 'Meshtastic A');
+      expect(RemoteRadioId.meshcore.labelIn(BridgeMode.meshcoreMeshtastic), 'MeshCore');
+      expect(utf8.decode(RemoteCommand.setMode(two)), 'mode mt-mt');
+      final help = FailureHelp.forCode('wrong_firmware', RemoteRadioId.meshcore, two);
+      expect(help.title, contains('Meshtastic B'));
+      expect(help.advice, contains('Meshtastic firmware'));
+      expect(FailureHelp.forCode('not_found', RemoteRadioId.meshcore, two).advice, contains('Wi-Fi is off'));
+    });
+  });
+
   group('RemoteCommand', () {
     test('builds the documented command lines', () {
       expect(_s(RemoteCommand.status()), 'status');
@@ -464,7 +491,12 @@ void main() {
     await settle();
     await tapText('Next');
 
-    // Step 3: Meshtastic. The bridge scans; tap the radio, then Pair.
+    // Step 3: what to bridge. This (older) firmware has no modes: just go on.
+    expect(find.text('What do you want to bridge?'), findsOneWidget);
+    expect(find.textContaining('bridges MeshCore and Meshtastic only'), findsOneWidget);
+    await tapText('Next');
+
+    // Step 4: Meshtastic. The bridge scans; tap the radio, then Pair.
     expect(find.text('Pair the Meshtastic radio'), findsOneWidget);
     expect(esp.commands, contains('scan 10'));
     await tapText('Meshtastic_ab12');
@@ -500,6 +532,73 @@ void main() {
     expect(find.text('Sent into MeshCore channel 0'), findsOneWidget);
     await tapText('Next');
     expect(find.text('Finish'), findsOneWidget);
+
+    await c.disconnect();
+    c.dispose();
+  });
+
+  testWidgets('guided setup can bridge two Meshtastic radios (e.g. LongFast and LongTurbo)', (tester) async {
+    final esp = FakeEsp32Bridge()..mode = 'mc-mt';
+    final c = RemoteController(
+      ble: FakeBle({'esp': esp}),
+      store: _Store(const SavedRadio('esp', 'MeshBridge-AB12')),
+      usePlatform: false,
+    );
+    await c.init();
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(home: RemoteSetupWizard(controller: c)));
+    Future<void> settle() async {
+      for (var i = 0; i < 4; i++) {
+        await tester.pump();
+      }
+    }
+
+    Future<void> tapText(String t) async {
+      await tester.ensureVisible(find.text(t).last);
+      await tester.tap(find.text(t).last);
+      await settle();
+    }
+
+    await tapText('Start');
+    await c.connect();
+    await settle();
+    await tapText('Next');
+
+    // Step 3: switch to Meshtastic <-> Meshtastic. No second radio yet, so no confirmation.
+    expect(find.text('What do you want to bridge?'), findsOneWidget);
+    expect(c.supportsModes, isTrue);
+    await tapText('Meshtastic ⇄ Meshtastic');
+    expect(esp.commands, contains('mode mt-mt'));
+    expect(c.mode, BridgeMode.meshtasticMeshtastic);
+    expect(c.switchingMode, isFalse);
+    expect(find.textContaining('"[MTA]"'), findsOneWidget);
+    await tapText('Next');
+
+    // Step 4: radio A.
+    expect(find.text('Pair Meshtastic A (e.g. LongFast)'), findsOneWidget);
+    await tapText('Meshtastic_ab12');
+    await tapText('Pair with Meshtastic_ab12');
+    await tapText('Next');
+
+    // Step 5: radio B. Only Meshtastic radios are offered, minus radio A.
+    expect(find.text('Pair Meshtastic B (e.g. LongTurbo)'), findsOneWidget);
+    expect(find.text('MeshCore-Base'), findsNothing);
+    expect(find.text('Meshtastic_ab12'), findsNothing);
+    await tapText('Meshtastic_cd34');
+    await tapText('Pair with Meshtastic_cd34');
+    expect(esp.commands.sublist(esp.commands.length - 2), ['radio mc aa:bb:cc:dd:ee:03 123456', 'pair mc']);
+    await tapText('Next');
+
+    // Step 6: channels, shown as A <-> B.
+    expect(find.text('Meshtastic A 0  ⇄  Meshtastic B 0'), findsOneWidget);
+    await tapText('Next');
+
+    // Step 7: test message into both Meshtastic meshes.
+    await tapText('Send test message');
+    expect(find.text('Sent into Meshtastic A channel 0'), findsOneWidget);
+    expect(find.text('Sent into Meshtastic B channel 0'), findsOneWidget);
 
     await c.disconnect();
     c.dispose();

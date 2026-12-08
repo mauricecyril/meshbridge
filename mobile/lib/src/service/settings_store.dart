@@ -1,6 +1,7 @@
 // Persists the user's choices with shared_preferences.
 //
-// Stored: the two radios' BLE identifiers and display names, the bridge
+// Stored: the radios' BLE identifiers and display names (MeshCore, Meshtastic
+// and, for Meshtastic-to-Meshtastic mode, Meshtastic radio B), the bridge
 // settings, whether the bridge was running (to resume after the system
 // restarts the app), which ESP32 bridge board the phone controls, and where
 // firmware updates come from. No keys, PSKs, PINs, passkeys or message text
@@ -23,6 +24,7 @@ class SavedRadio {
 class SettingsStore {
   static const _kMeshtasticId = 'mt_id', _kMeshtasticName = 'mt_name';
   static const _kMeshcoreId = 'mc_id', _kMeshcoreName = 'mc_name';
+  static const _kMeshtasticBId = 'mtb_id', _kMeshtasticBName = 'mtb_name';
   static const _kConfig = 'config', _kRunning = 'running';
   static const _kRemoteId = 'rb_id', _kRemoteName = 'rb_name';
 
@@ -44,6 +46,10 @@ class SettingsStore {
   Future<SavedRadio?> meshcore() => _radio(_kMeshcoreId, _kMeshcoreName);
   Future<void> saveMeshtastic(SavedRadio r) => _saveRadio(_kMeshtasticId, _kMeshtasticName, r);
   Future<void> saveMeshcore(SavedRadio r) => _saveRadio(_kMeshcoreId, _kMeshcoreName, r);
+
+  /// Meshtastic radio B (Meshtastic-to-Meshtastic mode).
+  Future<SavedRadio?> meshtasticB() => _radio(_kMeshtasticBId, _kMeshtasticBName);
+  Future<void> saveMeshtasticB(SavedRadio r) => _saveRadio(_kMeshtasticBId, _kMeshtasticBName, r);
 
   /// The ESP32 bridge board controlled from the "ESP32 bridge" screen.
   Future<SavedRadio?> remoteBridge() => _radio(_kRemoteId, _kRemoteName);

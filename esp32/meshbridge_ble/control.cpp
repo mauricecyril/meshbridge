@@ -382,8 +382,8 @@ static void forgetBond(const char *addr) {
 }
 
 static void sendStatus(uint8_t to) {
-  out(to, "hello meshbridge-ble proto=%d fw=%s hw=%s board=%s ota=%s signed=%d", CONTROL_PROTOCOL, FW_VERSION,
-      hwChipName(), otaBoard(), otaMode(), otaSigned() ? 1 : 0);
+  out(to, "hello meshbridge-ble proto=%d fw=%s hw=%s board=%s ota=%s signed=%d mode=%s", CONTROL_PROTOCOL, FW_VERSION,
+      hwChipName(), otaBoard(), otaMode(), otaSigned() ? 1 : 0, modeName(radiosMode()));
   radioStatusLine(RADIO_MT, to);
   radioStatusLine(RADIO_MC, to);
   for (uint8_t i = 0; i < g_settings.pairs.n; i++) {
@@ -398,7 +398,12 @@ static void sendStatus(uint8_t to) {
 }
 
 static void printHelp(uint8_t to) {
+  if (radiosMode() == MODE_MT_MT) {
+    out(to, "help Meshtastic-to-Meshtastic mode: mt (or a) = Meshtastic radio A, mc (or b) = Meshtastic radio B;");
+    out(to, "help   chan add <B slot 0-7> <A slot 0-7> [both|a2b|b2a]");
+  }
   static const char *lines[] = {
+      "mode [mc-mt|mt-mt]             show or change what is bridged (MeshCore-Meshtastic or two Meshtastic)",
       "status                         radios, channel pairs, counters",
       "scan [seconds]                 list nearby Meshtastic / MeshCore radios",
       "radio <mt|mc> <address> [pin]  choose a radio (and its pairing PIN)",
@@ -432,6 +437,23 @@ void handleCommand(char *line, uint8_t replyTo) {
 
   if (!strcmp(cmd, "help")) {
     printHelp(replyTo);
+  } else if (!strcmp(cmd, "mode")) {
+    BridgeMode m;
+    if (argc < 2) { out(replyTo, "mode %s", modeName(g_settings.mode)); out(replyTo, "ok mode"); return; }
+    if (!parseMode(argv[1], m)) { out(replyTo, "err mode usage: mode <mc-mt|mt-mt>"); return; }
+    if (m == g_settings.mode) { out(replyTo, "ok mode %s", modeName(m)); return; }
+    // The second radio is a different kind now: forget it (and its pairing),
+    // start again with primary channel to primary channel, and restart so
+    // the right radio link is set up.
+    forgetBond(g_settings.radio[RADIO_MC].addr);
+    g_settings.radio[RADIO_MC].addr[0] = 0;
+    g_settings.radio[RADIO_MC].pin = NO_PIN;
+    g_settings.pairs.n = 0;
+    g_settings.pairs.add({0, 0, DIR_BOTH});
+    g_settings.mode = m;
+    saveSettings();
+    out(replyTo, "ok mode %s", modeName(m));
+    bridgeReboot("restart");
   } else if (!strcmp(cmd, "status")) {
     sendStatus(replyTo);
   } else if (!strcmp(cmd, "scan")) {
@@ -470,16 +492,21 @@ void handleCommand(char *line, uint8_t replyTo) {
     out(replyTo, "ok pin");
     radioStatusLine(r, TO_ALL);
   } else if (!strcmp(cmd, "chan")) {
-    if (argc >= 4 && !strcmp(argv[1], "add") && parseSmall(argv[2], MC_MAX_SLOT, a) && parseSmall(argv[3], MT_MAX_SLOT, b)) {
+    // The "mc" slot's radio is a second Meshtastic in mt-mt mode: 8 slots.
+    const uint8_t mcMax = slotMaxMc(g_settings.mode);
+    if (argc >= 4 && !strcmp(argv[1], "add") && parseSmall(argv[2], mcMax, a) && parseSmall(argv[3], MT_MAX_SLOT, b)) {
       d = DIR_BOTH;
-      if (argc > 4 && !parseDirection(argv[4], d)) { out(replyTo, "err chan direction must be both, mc2mt or mt2mc"); return; }
+      if (argc > 4 && !parseDirection(argv[4], d)) { out(replyTo, "err chan direction must be both, mc2mt or mt2mc (a2b or b2a)"); return; }
       if (!g_settings.pairs.add({(uint8_t)a, (uint8_t)b, d})) { out(replyTo, "err chan table full (max %u)", MAX_PAIRS); return; }
-    } else if (argc >= 4 && !strcmp(argv[1], "del") && parseSmall(argv[2], MC_MAX_SLOT, a) && parseSmall(argv[3], MT_MAX_SLOT, b)) {
+    } else if (argc >= 4 && !strcmp(argv[1], "del") && parseSmall(argv[2], mcMax, a) && parseSmall(argv[3], MT_MAX_SLOT, b)) {
       if (!g_settings.pairs.remove((uint8_t)a, (uint8_t)b)) { out(replyTo, "err chan no such pair"); return; }
     } else if (argc >= 2 && !strcmp(argv[1], "clear")) {
       g_settings.pairs.n = 0;
     } else {
-      out(replyTo, "err chan usage: chan add <mc 0-39> <mt 0-7> [both|mc2mt|mt2mc] | chan del <mc> <mt> | chan clear");
+      if (g_settings.mode == MODE_MT_MT)
+        out(replyTo, "err chan usage: chan add <B 0-7> <A 0-7> [both|a2b|b2a] | chan del <B> <A> | chan clear");
+      else
+        out(replyTo, "err chan usage: chan add <mc 0-39> <mt 0-7> [both|mc2mt|mt2mc] | chan del <mc> <mt> | chan clear");
       return;
     }
     saveSettings();
@@ -503,9 +530,12 @@ void handleCommand(char *line, uint8_t replyTo) {
     if (g_settings.pairs.n == 0) { out(replyTo, "err test add a channel pair first"); return; }
     const ChannelPair &p = g_settings.pairs.p[0];
     char text[80];
-    formatRelay(text, sizeof(text), TAG_FROM_MC, "meshbridge", "test message from the bridge", MAX_BYTES_MT);
+    const bool mtmt = radiosMode() == MODE_MT_MT;
+    formatRelay(text, sizeof(text), mtmt ? TAG_FROM_MTB : TAG_FROM_MC, "meshbridge", "test message from the bridge",
+                MAX_BYTES_MT);
     bool mt = radioSend(RADIO_MT, p.mt, text);
-    formatRelay(text, sizeof(text), TAG_FROM_MT, "meshbridge", "test message from the bridge", MAX_BYTES_MC);
+    formatRelay(text, sizeof(text), mtmt ? TAG_FROM_MTA : TAG_FROM_MT, "meshbridge", "test message from the bridge",
+                mtmt ? MAX_BYTES_MT : MAX_BYTES_MC);
     bool mc = radioSend(RADIO_MC, p.mc, text);
     out(replyTo, "ok test mt=%s mtch=%u mc=%s mcch=%u", mt ? "sent" : "not_ready", p.mt, mc ? "sent" : "not_ready", p.mc);
   } else if (!strcmp(cmd, "reconnect")) {

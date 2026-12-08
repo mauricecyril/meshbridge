@@ -5,6 +5,12 @@ two LoRa radios with your phone over Bluetooth LE, one running Meshtastic and
 one running MeshCore companion firmware, press **Start**, and channel messages
 are relayed both ways while the app runs.
 
+It can also bridge **two Meshtastic meshes** that can't hear each other, for
+example one on the LongFast preset and one on LongTurbo: pick
+**Meshtastic ⇄ Meshtastic** under *What to bridge* and choose two Meshtastic
+radios, A and B. The same choice is step 3 of the bridge board's guided setup.
+See [docs/meshtastic-to-meshtastic.md](../docs/meshtastic-to-meshtastic.md).
+
 > **AI-assisted project.** This app was written with the help of an AI
 > assistant and may contain mistakes. It has unit tests and has been reviewed,
 > but it has **not yet been tested with real radios**. Use at your own risk.
@@ -55,8 +61,10 @@ sequenceDiagram
 * **Direct messages (DMs) are never bridged**, on either radio. A private
   message sent to the bridge's Meshtastic node or to its MeshCore radio stays
   on that radio. It is not relayed and not even shown in the activity list.
-* Text that already carries a bridge tag (`[MC]` / `[MT]`) is never relayed
-  again, so two bridges, or an echo, cannot create a loop.
+* Text that already carries a bridge tag (`[MC]` / `[MT]`, or `[MTA]` /
+  `[MTB]` between two Meshtastic meshes) is never relayed again, so two
+  bridges, or an echo, cannot create a loop. With two Meshtastic radios,
+  packets from either of the bridge's own radios are ignored on both sides.
 
 ### Quick start
 
@@ -255,8 +263,11 @@ flutter run --release              # with the iPhone connected
 ## Using the app
 
 1. Turn on both radios. Make sure neither is connected to another app.
+   Under **What to bridge**, keep *MeshCore ⇄ Meshtastic*, or pick
+   *Meshtastic ⇄ Meshtastic* for two Meshtastic radios on different presets
+   or frequency slots (set each radio's preset in the Meshtastic app first).
 2. Tap **Choose** next to *Meshtastic radio* and pick your Meshtastic node,
-   then do the same for *MeshCore radio*.
+   then do the same for *MeshCore radio* (or *Meshtastic radio B*).
 3. Under **Channel pairs**, set which channels to bridge. The default bridges
    MeshCore channel slot 0 (*Public*) with Meshtastic slot 0 (the primary
    channel, e.g. *LongFast*) in both directions. Add more pairs with **+**.
