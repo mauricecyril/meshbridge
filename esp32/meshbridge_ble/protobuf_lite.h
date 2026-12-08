@@ -52,5 +52,6 @@ struct PbWriter {
   void fixed32(uint32_t num, uint32_t v) { tag(num, 5); for (int i = 0; i < 4; i++) byte(v >> (8 * i)); }
   void uvarint(uint32_t num, uint64_t v) { tag(num, 0); varint(v); }
   void bytes(uint32_t num, const uint8_t *d, size_t n) { tag(num, 2); varint(n); for (size_t i = 0; i < n; i++) byte(d[i]); }
+  void raw(const uint8_t *d, size_t n) { for (size_t i = 0; i < n; i++) byte(d[i]); }  // already-encoded fields
 };
 

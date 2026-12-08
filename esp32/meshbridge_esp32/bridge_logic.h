@@ -295,47 +295,126 @@ static inline bool hasRelayTag(const char *body, const char *tagA, const char *t
 // ---------------------------------------------------------------------------
 // Meshtastic (client API protobufs)
 // ---------------------------------------------------------------------------
-// Field numbers (mesh.proto):
-//   FromRadio: packet=2, my_info=3, node_info=4, config_complete_id=7, rebooted=8
-//   ToRadio:   packet=1, want_config_id=3, heartbeat=7
-//   MeshPacket: from=1 (fixed32), to=2 (fixed32), channel=3, decoded=4,
-//               id=6 (fixed32), rx_time=7 (fixed32), hop_limit=9
-//   Data: portnum=1 (TEXT_MESSAGE_APP = 1), payload=2
-//   NodeInfo: num=1, user=2;  User: short_name=3;  MyNodeInfo: my_node_num=1
+// Field numbers (mesh.proto, config.proto, channel.proto, module_config.proto, mqtt.proto):
+//   FromRadio: packet=2, my_info=3, node_info=4, config=5, config_complete_id=7, rebooted=8,
+//              moduleConfig=9, channel=10, mqttClientProxyMessage=14
+//   ToRadio:   packet=1, want_config_id=3, mqttClientProxyMessage=6, heartbeat=7
+//   MeshPacket: from=1 (fixed32), to=2 (fixed32), channel=3, decoded=4, encrypted=5,
+//               id=6 (fixed32), rx_time=7 (fixed32), hop_limit=9, via_mqtt=14
+//   Data: portnum=1 (TEXT_MESSAGE_APP = 1, NODEINFO_APP = 4, ADMIN_APP = 6), payload=2
+//   NodeInfo: num=1, user=2, via_mqtt=8;  MyNodeInfo: my_node_num=1
+//   User: id=1, long_name=2, short_name=3, public_key=8
+//   Config: lora=6;  LoRaConfig: use_preset=1, modem_preset=2, ignore_mqtt=104
+//   ModuleConfig: mqtt=1;  MQTTConfig: enabled=1, address=2, encryption_enabled=5,
+//               json_enabled=6, proxy_to_client_enabled=9, map_reporting_enabled=10
+//   Channel: index=1, settings=2, role=3;  ChannelSettings: psk=2, name=3, uplink_enabled=5,
+//               downlink_enabled=6
+//   MqttClientProxyMessage: topic=1, data=2;  ServiceEnvelope: packet=1, channel_id=2, gateway_id=3
+//   AdminMessage: set_channel=33, set_config=34, set_module_config=35,
+//               begin_edit_settings=64, commit_edit_settings=65, add_contact=66
+//   SharedContact: node_num=1, user=2
 static const uint32_t MT_BROADCAST = 0xFFFFFFFF;
 static const uint32_t MT_PORT_TEXT = 1;
+static const uint32_t MT_PORT_NODEINFO = 4;
+static const uint32_t MT_PORT_ADMIN = 6;
 
-enum MtKind : uint8_t { MT_OTHER, MT_TEXT, MT_MY_INFO, MT_NODE_INFO, MT_CONFIG_COMPLETE, MT_REBOOTED };
+enum MtKind : uint8_t {
+  MT_OTHER, MT_TEXT, MT_MY_INFO, MT_NODE_INFO, MT_CONFIG_COMPLETE, MT_REBOOTED,
+  MT_USER,        // a NODEINFO_APP packet: a node announced its name and key
+  MT_CHANNEL,     // one of the radio's channel slots (config download)
+  MT_LORA,        // the radio's LoRa settings (config download)
+  MT_MQTT,        // the radio's MQTT module settings (config download)
+  MT_MQTT_PROXY,  // an MQTT message the radio hands to us (encrypted passthrough)
+};
 
 // One decoded FromRadio. Pointers point into the caller's buffer.
 struct MtEvent {
   MtKind kind;
-  uint32_t from, to, channel, rxTime;      // MT_TEXT
+  uint32_t from, to, channel, rxTime;      // MT_TEXT / MT_USER
+  bool viaMqtt;                            // MT_TEXT / MT_USER / MT_NODE_INFO: came over MQTT
   const uint8_t *text; size_t textLen;     // MT_TEXT
   uint32_t num;                            // MT_MY_INFO (our node) / MT_NODE_INFO
-  const uint8_t *shortName; size_t shortNameLen;  // MT_NODE_INFO
+  // MT_NODE_INFO / MT_USER: the node's user record
+  bool hasUser;
+  const uint8_t *shortName; size_t shortNameLen;
+  const uint8_t *longName; size_t longNameLen;
+  const uint8_t *publicKey; size_t publicKeyLen;
   uint32_t configId;                       // MT_CONFIG_COMPLETE
+  // MT_CHANNEL: index, role, the whole ChannelSettings, and its name / key / flags
+  uint32_t chIndex, chRole;
+  const uint8_t *chSettings; size_t chSettingsLen;
+  const uint8_t *chName; size_t chNameLen;
+  const uint8_t *chPsk; size_t chPskLen;
+  bool chUplink, chDownlink;
+  // MT_LORA: the whole LoRaConfig and the fields passthrough reads
+  const uint8_t *lora; size_t loraLen;
+  bool usePreset, ignoreMqtt; uint32_t preset;
+  // MT_MQTT: the whole MQTTConfig and the fields passthrough reads
+  const uint8_t *mqtt; size_t mqttLen;
+  bool mqttEnabled, mqttProxy, mqttEncryption, mqttJson, mqttMap;
+  const uint8_t *mqttAddress; size_t mqttAddressLen;
+  // MT_MQTT_PROXY: the whole MqttClientProxyMessage, and its topic and data
+  const uint8_t *proxy; size_t proxyLen;
+  const uint8_t *topic; size_t topicLen;
+  const uint8_t *data; size_t dataLen;
 };
+
+static inline void mtDecodeUser(const uint8_t *p, size_t len, MtEvent &ev) {
+  const uint8_t *end = p + len;
+  PbField f;
+  ev.hasUser = true;
+  while (pbNext(p, end, f)) {
+    if (f.type != 2) continue;
+    if (f.num == 2) { ev.longName = f.data; ev.longNameLen = f.len; }
+    else if (f.num == 3) { ev.shortName = f.data; ev.shortNameLen = f.len; }
+    else if (f.num == 8) { ev.publicKey = f.data; ev.publicKeyLen = f.len; }
+  }
+}
 
 static inline void mtDecodePacket(const uint8_t *p, size_t len, MtEvent &ev) {
   const uint8_t *end = p + len;
   uint32_t port = 0;
+  const uint8_t *payload = nullptr;
+  size_t payloadLen = 0;
   PbField f;
   while (pbNext(p, end, f)) {
     if (f.num == 1 && f.type == 5) ev.from = (uint32_t)f.val;
     else if (f.num == 2 && f.type == 5) ev.to = (uint32_t)f.val;
     else if (f.num == 3 && f.type == 0) ev.channel = (uint32_t)f.val;
     else if (f.num == 7 && f.type == 5) ev.rxTime = (uint32_t)f.val;
+    else if (f.num == 14 && f.type == 0) ev.viaMqtt = f.val != 0;
     else if (f.num == 4 && f.type == 2) {  // decoded Data (absent if the radio could not decrypt)
       const uint8_t *q = f.data, *qend = f.data + f.len;
       PbField g;
       while (pbNext(q, qend, g)) {
         if (g.num == 1 && g.type == 0) port = (uint32_t)g.val;
-        else if (g.num == 2 && g.type == 2) { ev.text = g.data; ev.textLen = g.len; }
+        else if (g.num == 2 && g.type == 2) { payload = g.data; payloadLen = g.len; }
       }
     }
   }
-  if (port == MT_PORT_TEXT && ev.text) ev.kind = MT_TEXT;
+  if (port == MT_PORT_TEXT && payload) { ev.text = payload; ev.textLen = payloadLen; ev.kind = MT_TEXT; }
+  else if (port == MT_PORT_NODEINFO && payload) { ev.num = ev.from; mtDecodeUser(payload, payloadLen, ev); ev.kind = MT_USER; }
+}
+
+static inline void mtDecodeChannel(const uint8_t *p, size_t len, MtEvent &ev) {
+  const uint8_t *end = p + len;
+  PbField f;
+  while (pbNext(p, end, f)) {
+    if (f.num == 1 && f.type == 0) ev.chIndex = (uint32_t)f.val;
+    else if (f.num == 3 && f.type == 0) ev.chRole = (uint32_t)f.val;
+    else if (f.num == 2 && f.type == 2) {
+      ev.chSettings = f.data; ev.chSettingsLen = f.len;
+      const uint8_t *q = f.data, *qend = f.data + f.len;
+      PbField g;
+      while (pbNext(q, qend, g)) {
+        if (g.num == 2 && g.type == 2) { ev.chPsk = g.data; ev.chPskLen = g.len; }
+        else if (g.num == 3 && g.type == 2) { ev.chName = g.data; ev.chNameLen = g.len; }
+        else if (g.num == 5 && g.type == 0) ev.chUplink = g.val != 0;
+        else if (g.num == 6 && g.type == 0) ev.chDownlink = g.val != 0;
+      }
+    }
+  }
+  ev.kind = MT_CHANNEL;
 }
 
 // Decodes one FromRadio message. Returns false on malformed input.
@@ -358,13 +437,49 @@ static inline bool mtDecodeFromRadio(const uint8_t *p, size_t len, MtEvent &ev) 
       const uint8_t *q = f.data, *qend = f.data + f.len; PbField g;
       while (pbNext(q, qend, g)) {
         if (g.num == 1 && g.type == 0) ev.num = (uint32_t)g.val;
-        else if (g.num == 2 && g.type == 2) {  // User
-          const uint8_t *r = g.data, *rend = g.data + g.len; PbField h;
-          while (pbNext(r, rend, h))
-            if (h.num == 3 && h.type == 2) { ev.shortName = h.data; ev.shortNameLen = h.len; }
-        }
+        else if (g.num == 2 && g.type == 2) mtDecodeUser(g.data, g.len, ev);
+        else if (g.num == 8 && g.type == 0) ev.viaMqtt = g.val != 0;
       }
       ev.kind = MT_NODE_INFO;
+    } else if (f.num == 5 && f.type == 2) {  // Config: only the LoRa part matters here
+      const uint8_t *q = f.data, *qend = f.data + f.len; PbField g;
+      while (pbNext(q, qend, g)) {
+        if (g.num != 6 || g.type != 2) continue;
+        ev.lora = g.data; ev.loraLen = g.len;
+        const uint8_t *r = g.data, *rend = g.data + g.len; PbField h;
+        while (pbNext(r, rend, h)) {
+          if (h.num == 1 && h.type == 0) ev.usePreset = h.val != 0;
+          else if (h.num == 2 && h.type == 0) ev.preset = (uint32_t)h.val;
+          else if (h.num == 104 && h.type == 0) ev.ignoreMqtt = h.val != 0;
+        }
+        ev.kind = MT_LORA;
+      }
+    } else if (f.num == 9 && f.type == 2) {  // ModuleConfig: only the MQTT part matters here
+      const uint8_t *q = f.data, *qend = f.data + f.len; PbField g;
+      while (pbNext(q, qend, g)) {
+        if (g.num != 1 || g.type != 2) continue;
+        ev.mqtt = g.data; ev.mqttLen = g.len;
+        const uint8_t *r = g.data, *rend = g.data + g.len; PbField h;
+        while (pbNext(r, rend, h)) {
+          if (h.num == 1 && h.type == 0) ev.mqttEnabled = h.val != 0;
+          else if (h.num == 2 && h.type == 2) { ev.mqttAddress = h.data; ev.mqttAddressLen = h.len; }
+          else if (h.num == 5 && h.type == 0) ev.mqttEncryption = h.val != 0;
+          else if (h.num == 6 && h.type == 0) ev.mqttJson = h.val != 0;
+          else if (h.num == 9 && h.type == 0) ev.mqttProxy = h.val != 0;
+          else if (h.num == 10 && h.type == 0) ev.mqttMap = h.val != 0;
+        }
+        ev.kind = MT_MQTT;
+      }
+    } else if (f.num == 10 && f.type == 2) {
+      mtDecodeChannel(f.data, f.len, ev);
+    } else if (f.num == 14 && f.type == 2) {
+      ev.proxy = f.data; ev.proxyLen = f.len;
+      const uint8_t *q = f.data, *qend = f.data + f.len; PbField g;
+      while (pbNext(q, qend, g)) {
+        if (g.num == 1 && g.type == 2) { ev.topic = g.data; ev.topicLen = g.len; }
+        else if (g.num == 2 && g.type == 2) { ev.data = g.data; ev.dataLen = g.len; }
+      }
+      ev.kind = MT_MQTT_PROXY;
     } else if (f.num == 7 && f.type == 0) {
       ev.configId = (uint32_t)f.val;
       ev.kind = MT_CONFIG_COMPLETE;
@@ -407,6 +522,504 @@ static inline size_t mtEncodeText(uint8_t *out, size_t cap, const char *text, si
   t.bytes(1, pkt, m.len);                         // ToRadio.packet
   return (d.ok && m.ok && t.ok) ? t.len : 0;
 }
+
+// ---------------------------------------------------------------------------
+// Encrypted passthrough (Meshtastic-to-Meshtastic)
+// ---------------------------------------------------------------------------
+// The firmware does not let a client send a packet under another node's
+// number (it fills in its own, and the packet can then no longer be
+// decrypted). It does offer MQTT through the client: a radio hands us each
+// packet it hears on an "uplink" channel as the original encrypted packet in
+// a ServiceEnvelope (FromRadio.mqttClientProxyMessage), and puts an envelope
+// we hand it (ToRadio.mqttClientProxyMessage) onto its mesh unchanged, marked
+// "via MQTT". So the bridge passes envelopes from one radio to the other. It
+// never sees keys or text. Same rules as the Python bridge (docs/relay-rules.md
+// section 10).
+
+static const char PT_MQTT_ADDRESS[] = "127.0.0.1";  // never contacted; private, so every packet is uplinked
+static const size_t PT_ID_MAX = 12;                 // Meshtastic channel names are at most 11 bytes
+
+// The name the firmware gives a primary channel with no name of its own:
+// the preset's display name. "" if unknown (then it is never matched).
+static inline const char *mtPresetName(bool usePreset, uint32_t preset) {
+  static const char *names[] = {"LongFast", "LongSlow", "", "MediumSlow", "MediumFast",
+                                "ShortSlow", "ShortFast", "LongMod", "ShortTurbo", "LongTurbo"};
+  if (!usePreset) return "Custom";
+  return preset < sizeof(names) / sizeof(names[0]) ? names[preset] : "";
+}
+
+// What passthrough needs to know about one radio, copied during its config
+// download (the FromRadio buffers are gone afterwards).
+struct MtChannelCfg {
+  bool present;
+  uint8_t role;                 // 0 disabled, 1 primary, 2 secondary
+  char name[PT_ID_MAX + 1];
+  uint8_t psk[32]; uint8_t pskLen;
+  bool uplink, downlink;
+  uint8_t settings[120]; uint8_t settingsLen;  // the whole ChannelSettings, to write it back
+  bool tooBig;
+};
+
+struct MtRadioCfg {
+  MtChannelCfg ch[MT_MAX_SLOT + 1];
+  bool haveLora, usePreset, ignoreMqtt; uint32_t preset;
+  uint8_t lora[120]; uint8_t loraLen; bool loraTooBig;
+  bool haveMqtt, mqttEnabled, mqttProxy, mqttEncryption, mqttJson, mqttMap, mqttAddressOk;
+  uint8_t mqtt[255]; uint8_t mqttLen; bool mqttTooBig;
+
+  void clear() { memset(this, 0, sizeof(*this)); }
+
+  // Takes what it needs from a config-download event.
+  void onEvent(const MtEvent &ev) {
+    if (ev.kind == MT_CHANNEL && ev.chIndex <= MT_MAX_SLOT) {
+      MtChannelCfg &c = ch[ev.chIndex];
+      memset(&c, 0, sizeof(c));
+      c.present = true;
+      c.role = (uint8_t)(ev.chRole > 2 ? 0 : ev.chRole);
+      c.uplink = ev.chUplink;
+      c.downlink = ev.chDownlink;
+      c.tooBig = ev.chNameLen > PT_ID_MAX || ev.chPskLen > sizeof(c.psk) || ev.chSettingsLen > sizeof(c.settings);
+      if (c.tooBig) return;
+      if (ev.chNameLen) memcpy(c.name, ev.chName, ev.chNameLen);
+      c.name[ev.chNameLen] = 0;
+      if (ev.chPskLen) memcpy(c.psk, ev.chPsk, ev.chPskLen);
+      c.pskLen = (uint8_t)ev.chPskLen;
+      if (ev.chSettingsLen) memcpy(c.settings, ev.chSettings, ev.chSettingsLen);
+      c.settingsLen = (uint8_t)ev.chSettingsLen;
+    } else if (ev.kind == MT_LORA) {
+      haveLora = true;
+      usePreset = ev.usePreset; preset = ev.preset; ignoreMqtt = ev.ignoreMqtt;
+      loraTooBig = ev.loraLen > sizeof(lora);
+      loraLen = loraTooBig ? 0 : (uint8_t)ev.loraLen;
+      if (!loraTooBig && ev.loraLen) memcpy(lora, ev.lora, ev.loraLen);
+    } else if (ev.kind == MT_MQTT) {
+      haveMqtt = true;
+      mqttEnabled = ev.mqttEnabled; mqttProxy = ev.mqttProxy; mqttEncryption = ev.mqttEncryption;
+      mqttJson = ev.mqttJson; mqttMap = ev.mqttMap;
+      mqttAddressOk = ev.mqttAddressLen == strlen(PT_MQTT_ADDRESS) &&
+                      ev.mqttAddress && memcmp(ev.mqttAddress, PT_MQTT_ADDRESS, ev.mqttAddressLen) == 0;
+      mqttTooBig = ev.mqttLen > sizeof(mqtt);
+      mqttLen = mqttTooBig ? 0 : (uint8_t)ev.mqttLen;
+      if (!mqttTooBig && ev.mqttLen) memcpy(mqtt, ev.mqtt, ev.mqttLen);
+    }
+  }
+
+  // The channel id ("Club", or the preset name for an unnamed primary) of an
+  // enabled slot; false if the slot is off or unknown.
+  bool channelId(uint8_t slot, char out[PT_ID_MAX + 1]) const {
+    if (slot > MT_MAX_SLOT) return false;
+    const MtChannelCfg &c = ch[slot];
+    if (!c.present || c.tooBig || c.role == 0) return false;
+    const char *name = c.name[0] ? c.name : (haveLora ? mtPresetName(usePreset, preset) : "");
+    if (!name[0] || strlen(name) > PT_ID_MAX) return false;
+    strcpy(out, name);
+    return true;
+  }
+};
+
+// Two slots hold the same channel (same id and key): a packet sent on one is
+// decrypted by the other, so it can pass through unchanged.
+static inline bool mtSameChannel(const MtRadioCfg &a, uint8_t slotA, const MtRadioCfg &b, uint8_t slotB,
+                                 char id[PT_ID_MAX + 1]) {
+  char ida[PT_ID_MAX + 1], idb[PT_ID_MAX + 1];
+  if (!a.channelId(slotA, ida) || !b.channelId(slotB, idb)) return false;
+  const MtChannelCfg &ca = a.ch[slotA], &cb = b.ch[slotB];
+  if (strcmp(ida, idb) != 0 || ca.pskLen != cb.pskLen || memcmp(ca.psk, cb.psk, ca.pskLen) != 0) return false;
+  strcpy(id, ida);
+  return true;
+}
+
+// Side 0 = heard by radio A (the "mt" slot), going to B; side 1 = heard by B.
+// What passthrough does for each side: which channel ids pass, which source
+// slots therefore skip the text relay, and which slots need uplink /
+// downlink turned on, per radio.
+struct PtPlan {
+  char ids[2][MAX_PAIRS][PT_ID_MAX + 1];
+  uint8_t nIds[2];
+  uint8_t textSkip[2];          // bit n = slot n on that side's radio
+  uint8_t uplink[2], downlink[2];
+  bool dms;
+  void clear() { memset(this, 0, sizeof(*this)); }
+  bool allows(int side, const char *id) const {
+    for (uint8_t i = 0; i < nIds[side]; i++)
+      if (strcmp(ids[side][i], id) == 0) return true;
+    return false;
+  }
+  bool active() const { return nIds[0] || nIds[1] || dms; }
+  bool pairPasses(uint8_t slotA, uint8_t slotB) const {
+    return ((textSkip[0] >> slotA) & 1) || ((textSkip[1] >> slotB) & 1);
+  }
+};
+
+static inline void ptAddId(PtPlan &p, int side, const char *id) {
+  if (p.allows(side, id) || p.nIds[side] >= MAX_PAIRS) return;
+  strcpy(p.ids[side][p.nIds[side]++], id);
+}
+
+// In MODE_MT_MT the pair table keeps radio A's slot in .mt and radio B's in
+// .mc; DIR_MT_TO_MC is A -> B and DIR_MC_TO_MT is B -> A.
+static inline void ptMakePlan(const PairTable &pairs, const MtRadioCfg &a, const MtRadioCfg &b, bool dms, PtPlan &p) {
+  p.clear();
+  for (uint8_t i = 0; i < pairs.n; i++) {
+    const ChannelPair &cp = pairs.p[i];
+    char id[PT_ID_MAX + 1];
+    if (cp.mt > MT_MAX_SLOT || cp.mc > MT_MAX_SLOT || !mtSameChannel(a, cp.mt, b, cp.mc, id)) continue;
+    if (cp.dir != DIR_MC_TO_MT) {  // A -> B
+      ptAddId(p, 0, id);
+      p.textSkip[0] |= (uint8_t)(1u << cp.mt);
+      p.uplink[0] |= (uint8_t)(1u << cp.mt);
+      p.downlink[1] |= (uint8_t)(1u << cp.mc);
+    }
+    if (cp.dir != DIR_MT_TO_MC) {  // B -> A
+      ptAddId(p, 1, id);
+      p.textSkip[1] |= (uint8_t)(1u << cp.mc);
+      p.uplink[1] |= (uint8_t)(1u << cp.mc);
+      p.downlink[0] |= (uint8_t)(1u << cp.mt);
+    }
+  }
+  p.dms = dms;
+  if (dms) {
+    // The firmware hands over direct messages only if some channel has
+    // uplink on, and takes them only if some channel has downlink on.
+    for (int r = 0; r < 2; r++) {
+      if (!p.uplink[r]) p.uplink[r] = 1;
+      if (!p.downlink[r]) p.downlink[r] = 1;
+    }
+  }
+}
+
+// What one radio still needs. `conflict` names why passthrough can't be set
+// up on it (then nothing is written).
+struct PtChanges {
+  bool mqtt, lora;
+  uint8_t channels;  // bit n = slot n
+  const char *conflict;
+  bool any() const { return mqtt || lora || channels; }
+};
+
+static inline PtChanges ptNeeded(const MtRadioCfg &c, uint8_t uplink, uint8_t downlink) {
+  PtChanges x = {false, false, 0, nullptr};
+  if (!c.haveMqtt || c.mqttTooBig) { x.conflict = "mqtt_unknown"; return x; }
+  if (c.mqttEnabled && !c.mqttProxy) { x.conflict = "mqtt_own_network"; return x; }
+  if (!c.haveLora || c.loraTooBig) { x.conflict = "lora_unknown"; return x; }
+  x.mqtt = !c.mqttEnabled || !c.mqttProxy || !c.mqttEncryption || c.mqttJson || c.mqttMap || !c.mqttAddressOk;
+  x.lora = c.ignoreMqtt;
+  for (uint8_t s = 0; s <= MT_MAX_SLOT; s++) {
+    const bool up = (uplink >> s) & 1, down = (downlink >> s) & 1;
+    if (!up && !down) continue;
+    const MtChannelCfg &ch = c.ch[s];
+    if (!ch.present || ch.tooBig) { x.conflict = "channel_unknown"; return x; }
+    if ((up && !ch.uplink) || (down && !ch.downlink)) x.channels |= (uint8_t)(1u << s);
+  }
+  return x;
+}
+
+// ToRadio{packet{to = our own node, decoded{ADMIN_APP, admin}}}: a settings
+// command to the radio we are connected to.
+static inline size_t mtEncodeAdmin(uint8_t *out, size_t cap, uint32_t myNum, uint32_t packetId,
+                                   const uint8_t *admin, size_t n) {
+  uint8_t data[400], pkt[420];
+  PbWriter d(data, sizeof(data));
+  d.uvarint(1, MT_PORT_ADMIN);
+  d.bytes(2, admin, n);
+  PbWriter m(pkt, sizeof(pkt));
+  m.fixed32(2, myNum);
+  m.bytes(4, data, d.len);
+  m.fixed32(6, packetId);
+  PbWriter t(out, cap);
+  t.bytes(1, pkt, m.len);
+  return (d.ok && m.ok && t.ok) ? t.len : 0;
+}
+
+// AdminMessage bodies. Each copies the radio's own settings and appends the
+// fields to change: in protobuf the last value of a field wins, so nothing
+// else the user set is touched.
+static inline size_t ptAdminFlag(uint8_t *out, size_t cap, uint32_t field) {  // begin / commit_edit_settings
+  PbWriter w(out, cap);
+  w.uvarint(field, 1);
+  return w.ok ? w.len : 0;
+}
+
+static inline size_t ptAdminSetMqtt(uint8_t *out, size_t cap, const MtRadioCfg &c) {
+  uint8_t mq[320];
+  PbWriter q(mq, sizeof(mq));
+  q.raw(c.mqtt, c.mqttLen);
+  q.uvarint(1, 1);                                                       // enabled
+  q.bytes(2, (const uint8_t *)PT_MQTT_ADDRESS, strlen(PT_MQTT_ADDRESS));  // address
+  q.uvarint(5, 1);                                                       // encryption_enabled
+  q.uvarint(6, 0);                                                       // json_enabled
+  q.uvarint(9, 1);                                                       // proxy_to_client_enabled
+  q.uvarint(10, 0);                                                      // map_reporting_enabled
+  uint8_t mc[330];
+  PbWriter m(mc, sizeof(mc));
+  m.bytes(1, mq, q.len);                                                 // ModuleConfig.mqtt
+  PbWriter w(out, cap);
+  w.bytes(35, mc, m.len);                                                // set_module_config
+  return (q.ok && m.ok && w.ok) ? w.len : 0;
+}
+
+static inline size_t ptAdminSetLora(uint8_t *out, size_t cap, const MtRadioCfg &c) {
+  uint8_t lo[140];
+  PbWriter l(lo, sizeof(lo));
+  l.raw(c.lora, c.loraLen);
+  l.uvarint(104, 0);                                                     // ignore_mqtt off
+  uint8_t cf[150];
+  PbWriter f(cf, sizeof(cf));
+  f.bytes(6, lo, l.len);                                                 // Config.lora
+  PbWriter w(out, cap);
+  w.bytes(34, cf, f.len);                                                // set_config
+  return (l.ok && f.ok && w.ok) ? w.len : 0;
+}
+
+static inline size_t ptAdminSetChannel(uint8_t *out, size_t cap, const MtRadioCfg &c, uint8_t slot, bool up, bool down) {
+  const MtChannelCfg &ch = c.ch[slot];
+  uint8_t st[140];
+  PbWriter s(st, sizeof(st));
+  s.raw(ch.settings, ch.settingsLen);
+  if (up || ch.uplink) s.uvarint(5, 1);
+  if (down || ch.downlink) s.uvarint(6, 1);
+  uint8_t cb[160];
+  PbWriter b(cb, sizeof(cb));
+  b.uvarint(1, slot);
+  b.bytes(2, st, s.len);
+  b.uvarint(3, ch.role);
+  PbWriter w(out, cap);
+  w.bytes(33, cb, b.len);                                                // set_channel
+  return (s.ok && b.ok && w.ok) ? w.len : 0;
+}
+
+// AdminMessage{add_contact{num, user{id, long_name, short_name, public_key}}}:
+// tells a radio about a node from the other mesh, so it accepts direct
+// messages between that node and its own mesh.
+static inline size_t ptAdminAddContact(uint8_t *out, size_t cap, uint32_t num, const char *shortName,
+                                       const char *longName, const uint8_t pk[32]) {
+  char id[12];
+  static const char hex[] = "0123456789abcdef";
+  id[0] = '!';
+  for (int i = 0; i < 8; i++) id[1 + i] = hex[(num >> (28 - 4 * i)) & 0xF];
+  id[9] = 0;
+  uint8_t us[140];
+  PbWriter u(us, sizeof(us));
+  u.bytes(1, (const uint8_t *)id, 9);
+  u.bytes(2, (const uint8_t *)longName, strlen(longName));
+  u.bytes(3, (const uint8_t *)shortName, strlen(shortName));
+  u.bytes(8, pk, 32);
+  uint8_t sc[160];
+  PbWriter c(sc, sizeof(sc));
+  c.uvarint(1, num);
+  c.bytes(2, us, u.len);
+  PbWriter w(out, cap);
+  w.bytes(66, sc, c.len);
+  return (u.ok && c.ok && w.ok) ? w.len : 0;
+}
+
+// ToRadio{mqttClientProxyMessage}: the envelope one radio handed us, given
+// to the other one unchanged.
+static inline size_t mtEncodeProxy(uint8_t *out, size_t cap, const uint8_t *proxy, size_t n) {
+  PbWriter t(out, cap);
+  t.bytes(6, proxy, n);
+  return t.ok ? t.len : 0;
+}
+
+// The parts of an MQTT envelope the rules look at.
+struct MtEnvelope {
+  uint32_t from, to, id;
+  bool viaMqtt, encrypted, decoded;
+  char channelId[PT_ID_MAX + 1];
+  char gatewayId[12];
+};
+
+static inline bool ptCopyString(const uint8_t *d, size_t n, char *out, size_t cap) {
+  if (n >= cap) return false;
+  for (size_t i = 0; i < n; i++) if (d[i] == 0) return false;
+  memcpy(out, d, n);
+  out[n] = 0;
+  return true;
+}
+
+// Only "<root>/2/e/<channel>/<gateway>" topics carry encrypted packets (not
+// map reports, status or JSON). False for anything else or malformed input.
+static inline bool mtParseEnvelope(const uint8_t *topic, size_t topicLen, const uint8_t *data, size_t len,
+                                   MtEnvelope &e) {
+  memset(&e, 0, sizeof(e));
+  bool encTopic = false;
+  for (size_t i = 0; topic && i + 5 <= topicLen; i++)
+    if (memcmp(topic + i, "/2/e/", 5) == 0) { encTopic = true; break; }
+  if (!encTopic || !data) return false;
+  const uint8_t *p = data, *end = data + len;
+  PbField f;
+  bool havePacket = false, haveChannel = false, haveGateway = false;
+  while (p < end) {
+    if (!pbNext(p, end, f)) return false;
+    if (f.num == 1 && f.type == 2) {
+      havePacket = true;
+      const uint8_t *q = f.data, *qend = f.data + f.len;
+      PbField g;
+      while (q < qend) {
+        if (!pbNext(q, qend, g)) return false;
+        if (g.num == 1 && g.type == 5) e.from = (uint32_t)g.val;
+        else if (g.num == 2 && g.type == 5) e.to = (uint32_t)g.val;
+        else if (g.num == 6 && g.type == 5) e.id = (uint32_t)g.val;
+        else if (g.num == 4 && g.type == 2) e.decoded = true;
+        else if (g.num == 5 && g.type == 2) e.encrypted = true;
+        else if (g.num == 14 && g.type == 0) e.viaMqtt = g.val != 0;
+      }
+    } else if (f.num == 2 && f.type == 2) {
+      if (!ptCopyString(f.data, f.len, e.channelId, sizeof(e.channelId))) return false;
+      haveChannel = true;
+    } else if (f.num == 3 && f.type == 2) {
+      if (!ptCopyString(f.data, f.len, e.gatewayId, sizeof(e.gatewayId))) return false;
+      haveGateway = true;
+    }
+  }
+  return havePacket && haveChannel && haveGateway && e.encrypted && !e.decoded;
+}
+
+// Why an envelope is not passed on (PT_PASS = pass it).
+enum PtVerdict : uint8_t {
+  PT_PASS, PT_OWN, PT_VIA_MQTT, PT_NOT_GATEWAY, PT_DUPLICATE, PT_NO_DMS, PT_NOT_DM, PT_NOT_RECIPIENT,
+  PT_CHANNEL, PT_SENDER_LIMIT, PT_LIMIT,
+};
+static inline const char *ptVerdictName(PtVerdict v) {
+  static const char *names[] = {"pass", "own_radio", "via_mqtt", "not_gateway", "duplicate", "dms_off",
+                                "not_dm", "not_recipient", "channel", "sender_limit", "limit"};
+  return names[v];
+}
+
+// What the rules need to know besides the envelope.
+struct PtContext {
+  uint32_t ownA, ownB;       // node numbers of the two bridge radios
+  uint32_t source;           // the radio that handed us the envelope (ownA or ownB)
+  bool recipientThere;       // DM: recipient heard over the air on the other radio's mesh
+  bool recipientHere;        // DM: recipient heard over the air on this radio's mesh
+};
+
+static const char PT_DM_CHANNEL[] = "PKI";  // channel id of encrypted direct messages
+
+// Remembers what passed (sender + packet id) and counts packets per sender
+// and per direction. Fixed size: no allocation.
+struct PtFilter {
+  struct Seen { uint32_t from, id, at; };
+  struct Sender { uint32_t num, start; uint8_t count; };
+  Seen seen[96];
+  uint8_t seenNext;
+  Sender senders[32];
+  uint8_t senderNext;
+  uint32_t dirStart[2];
+  uint8_t dirCount[2];
+
+  void clear() { memset(this, 0, sizeof(*this)); }
+
+  bool wasSeen(uint32_t from, uint32_t id, uint32_t now, uint32_t windowMs) const {
+    for (const auto &x : seen)
+      if (x.at && x.from == from && x.id == id && now - x.at < windowMs) return true;
+    return false;
+  }
+  void remember(uint32_t from, uint32_t id, uint32_t now) {
+    seen[seenNext] = {from, id, now | 1};
+    seenNext = (uint8_t)((seenNext + 1) % (sizeof(seen) / sizeof(seen[0])));
+  }
+  // One-minute windows. perMin = 0 means no limit.
+  bool senderAllows(uint32_t num, uint32_t now, uint8_t perMin) {
+    if (!perMin) return true;
+    Sender *s = nullptr;
+    for (auto &x : senders) if (x.start && x.num == num) { s = &x; break; }
+    if (!s) {
+      s = &senders[senderNext];
+      senderNext = (uint8_t)((senderNext + 1) % (sizeof(senders) / sizeof(senders[0])));
+      *s = {num, now | 1, 0};
+    }
+    if (now - s->start >= 60000) { s->start = now | 1; s->count = 0; }
+    if (s->count >= perMin) return false;
+    s->count++;
+    return true;
+  }
+  bool directionAllows(int side, uint32_t now, uint8_t perMin) {
+    if (!dirStart[side] || now - dirStart[side] >= 60000) { dirStart[side] = now | 1; dirCount[side] = 0; }
+    if (dirCount[side] >= perMin) return false;
+    dirCount[side]++;
+    return true;
+  }
+};
+
+static inline PtVerdict ptCheck(PtFilter &flt, const PtPlan &plan, int side, const MtEnvelope &e,
+                                const PtContext &ctx, uint32_t now, uint32_t dedupeMs, uint8_t senderPerMin,
+                                uint8_t perMin) {
+  if (e.from == 0 || e.from == ctx.ownA || e.from == ctx.ownB) return PT_OWN;
+  if (e.viaMqtt) return PT_VIA_MQTT;
+  char gw[12];
+  static const char hex[] = "0123456789abcdef";
+  gw[0] = '!';
+  for (int i = 0; i < 8; i++) gw[1 + i] = hex[(ctx.source >> (28 - 4 * i)) & 0xF];
+  gw[9] = 0;
+  if (!ctx.source || strcmp(e.gatewayId, gw) != 0) return PT_NOT_GATEWAY;
+  if (flt.wasSeen(e.from, e.id, now, dedupeMs)) return PT_DUPLICATE;
+  if (strcmp(e.channelId, PT_DM_CHANNEL) == 0) {
+    if (!plan.dms) return PT_NO_DMS;
+    if (e.to == MT_BROADCAST || e.to == 0 || e.to == ctx.ownA || e.to == ctx.ownB) return PT_NOT_DM;
+    if (!ctx.recipientThere || ctx.recipientHere) return PT_NOT_RECIPIENT;
+  } else if (!plan.allows(side, e.channelId)) {
+    return PT_CHANNEL;
+  }
+  if (!flt.senderAllows(e.from, now, senderPerMin)) return PT_SENDER_LIMIT;
+  if (!flt.directionAllows(side, now, perMin)) return PT_LIMIT;
+  flt.remember(e.from, e.id, now);
+  return PT_PASS;
+}
+
+// Nodes a radio knows, for direct messages: whether each was heard over the
+// air there (not only via MQTT, not added by us) and its public key. Fixed
+// table, oldest entry replaced first.
+struct PtNode {
+  uint32_t num;
+  bool hasUser, viaMqtt, added, hasKey;
+  uint8_t pk[32];
+  char shortName[12];
+  char longName[40];
+};
+
+struct PtNodeTable {
+  static const uint8_t SIZE = 64;
+  PtNode n[SIZE];
+  uint8_t next;
+  void clear() { memset(this, 0, sizeof(*this)); }
+  const PtNode *find(uint32_t num) const {
+    if (!num) return nullptr;
+    for (const auto &x : n) if (x.num == num) return &x;
+    return nullptr;
+  }
+  PtNode *slotFor(uint32_t num) {
+    for (auto &x : n) if (x.num == num) return &x;
+    PtNode *s = &n[next];
+    next = (uint8_t)((next + 1) % SIZE);
+    memset(s, 0, sizeof(*s));
+    s->num = num;
+    return s;
+  }
+  // From a node-list entry (MT_NODE_INFO) or a NODEINFO_APP packet (MT_USER).
+  void update(const MtEvent &ev) {
+    if (!ev.num || !ev.hasUser) return;
+    PtNode *s = slotFor(ev.num);
+    s->hasUser = true;
+    s->viaMqtt = ev.viaMqtt;
+    s->added = false;  // the radio has its own record of the node now
+    if (ev.shortName) sanitizeText(ev.shortName, ev.shortNameLen, s->shortName, sizeof(s->shortName));
+    if (ev.longName) sanitizeText(ev.longName, ev.longNameLen, s->longName, sizeof(s->longName));
+    if (ev.publicKey && ev.publicKeyLen == 32) { memcpy(s->pk, ev.publicKey, 32); s->hasKey = true; }
+  }
+  // Heard over the air on this radio's mesh.
+  bool local(uint32_t num) const {
+    const PtNode *x = find(num);
+    return x && x->hasUser && !x->viaMqtt && !x->added;
+  }
+  // Remembers that we gave the radio this node (with add_contact).
+  void markAdded(const PtNode &src) {
+    PtNode *s = slotFor(src.num);
+    *s = src;
+    s->added = true;
+    s->viaMqtt = false;
+  }
+};
 
 // ---------------------------------------------------------------------------
 // MeshCore (companion protocol)

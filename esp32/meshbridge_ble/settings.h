@@ -30,6 +30,21 @@ static inline bool parseMode(const char *s, BridgeMode &m) {
   return false;
 }
 
+// Encrypted passthrough (MODE_MT_MT only): channel pairs whose two slots
+// hold the same channel (name and key) cross as the original encrypted
+// packets instead of tagged text; PT_ALL also passes encrypted direct
+// messages. See docs/meshtastic-to-meshtastic.md.
+enum Passthrough : uint8_t { PT_OFF = 0, PT_CHANNELS = 1, PT_ALL = 2 };
+static inline const char *passthroughName(uint8_t p) {
+  return p == PT_ALL ? "all" : p == PT_CHANNELS ? "channels" : "off";
+}
+static inline bool parsePassthrough(const char *s, Passthrough &p) {
+  if (strcmp(s, "off") == 0) { p = PT_OFF; return true; }
+  if (strcmp(s, "channels") == 0) { p = PT_CHANNELS; return true; }
+  if (strcmp(s, "all") == 0 || strcmp(s, "on") == 0) { p = PT_ALL; return true; }
+  return false;
+}
+
 // The two radio slots. The names stay "mt" and "mc" in the text protocol in
 // both modes; in MODE_MT_MT the "mc" slot holds the second Meshtastic radio
 // (radio B), and "a" / "b" are accepted for the slots on input.
@@ -64,7 +79,8 @@ struct Settings {
   uint32_t controlPasskey;   // passkey the phone types to pair with the bridge (NO_PIN until chosen)
   uint32_t compiledHash;     // hash of the config.h defaults these were based on
   uint8_t mode;              // BridgeMode
-  uint8_t reserved[3];       // zero
+  uint8_t passthrough;       // Passthrough (was reserved: older firmware saved 0 = off)
+  uint8_t reserved[2];       // zero
 };
 static const uint16_t SETTINGS_VERSION = 2;
 
@@ -193,7 +209,7 @@ static inline int tokenize(char *line, char *argv[], int maxWords) {
 // ---------------------------------------------------------------------------
 
 static inline bool settingsValid(const Settings &s) {
-  if (s.version != SETTINGS_VERSION || !s.pairs.valid() || s.mode > MODE_MT_MT) return false;
+  if (s.version != SETTINGS_VERSION || !s.pairs.valid() || s.mode > MODE_MT_MT || s.passthrough > PT_ALL) return false;
   for (uint8_t i = 0; i < s.pairs.n; i++)
     if (s.pairs.p[i].mc > slotMaxMc(s.mode)) return false;
   for (const auto &r : s.radio) {
@@ -219,6 +235,7 @@ static inline uint32_t settingsHash(const Settings &s) {
   // Only a non-default mode changes the hash, so settings saved by older
   // firmware (which had no mode) still match an unchanged config.h.
   if (s.mode != MODE_MC_MT) h = fnvAdd(h, (const char *)&s.mode, 1);
+  if (s.passthrough != PT_OFF) h = fnvAdd(h, (const char *)&s.passthrough, 1);  // same idea
   return h;
 }
 
@@ -241,12 +258,15 @@ static inline bool settingsFromV1(const SettingsV1 &old, Settings &s) {
 // reported on the console instead of silently ignored.
 static inline bool settingsFromDefaults(Settings &s, const char *mtAddr, long mtPin, const char *mcAddr,
                                         long mcPin, const ChannelPair *pairs, size_t nPairs,
-                                        long passkey, const char **why, int mode = MODE_MC_MT) {
+                                        long passkey, const char **why, int mode = MODE_MC_MT,
+                                        int passthrough = PT_OFF) {
   memset(&s, 0, sizeof(s));
   s.version = SETTINGS_VERSION;
   *why = nullptr;
   if (mode == MODE_MT_MT) s.mode = MODE_MT_MT;
   else if (mode != MODE_MC_MT) *why = "BRIDGE_MODE in config.h must be MODE_MC_MT or MODE_MT_MT";
+  if (passthrough == PT_CHANNELS || passthrough == PT_ALL) s.passthrough = (uint8_t)passthrough;
+  else if (passthrough != PT_OFF) *why = "PASSTHROUGH in config.h must be PT_OFF, PT_CHANNELS or PT_ALL";
   const char *addrs[2] = {mtAddr, mcAddr};
   long pins[2] = {mtPin, mcPin};
   for (int i = 0; i < 2; i++) {

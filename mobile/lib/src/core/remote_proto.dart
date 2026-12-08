@@ -14,6 +14,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'bridge_core.dart';
+import 'passthrough.dart';
 import 'text.dart';
 
 class RemoteUuids {
@@ -124,6 +125,10 @@ class RemoteHello extends RemoteLine {
   /// MeshCore-Meshtastic (and has no "mode" command).
   final BridgeMode? mode;
 
+  /// Encrypted passthrough setting (Meshtastic-to-Meshtastic), or null for
+  /// older firmware that does not have it.
+  final Passthrough? passthrough;
+
   const RemoteHello(
     this.protocol,
     this.firmware, [
@@ -132,6 +137,7 @@ class RemoteHello extends RemoteLine {
     this.otaMode = OtaMode.none,
     this.signedOnly = false,
     this.mode,
+    this.passthrough,
   ]);
 
   /// [chip] the way people write it, e.g. "ESP32-S3" or "nRF52840".
@@ -211,6 +217,49 @@ class RemoteChan extends RemoteLine {
 class RemoteChanEnd extends RemoteLine {
   final int count;
   const RemoteChanEnd(this.count);
+}
+
+/// `passthrough <off|channels|all> state=... why=... a2b=N b2a=N`.
+class RemotePassthrough extends RemoteLine {
+  final Passthrough setting;
+
+  /// off, waiting, setting_up, on or error.
+  final String state;
+
+  /// Why (a firmware word such as `mqtt_own_network`), or null.
+  final String? why;
+  final int aToB, bToA;
+  const RemotePassthrough(this.setting, this.state, this.why, this.aToB, this.bToA);
+
+  /// [state] and [why] in plain words.
+  String get stateText {
+    final reason = switch (why) {
+      null => '',
+      'radios_not_ready' => ' (waiting for both radios)',
+      'no_matching_channel' => ' (no channel pair has the same name and key on both radios)',
+      'radios_restarting' => ' (the radios restart once with the new settings)',
+      'mqtt_own_network' => ' (a radio\'s MQTT uses its own Wi-Fi; turn MQTT off on it in the Meshtastic app)',
+      'settings_did_not_stick' => ' (a radio did not keep the settings; set it again to retry)',
+      'write_failed' => ' (could not write the radio settings; set it again to retry)',
+      final w => ' ($w)',
+    };
+    final word = switch (state) {
+      'on' => 'on',
+      'off' => 'off',
+      'waiting' => 'waiting',
+      'setting_up' => 'setting up the radios',
+      'error' => 'not possible',
+      final s => s,
+    };
+    return '$word$reason';
+  }
+}
+
+/// `ptchan <B slot> <A slot> encrypted|text`: how a channel pair crosses.
+class RemotePtChan extends RemoteLine {
+  final int meshcore, meshtastic;
+  final bool encrypted;
+  const RemotePtChan(this.meshcore, this.meshtastic, this.encrypted);
 }
 
 class RemoteStats extends RemoteLine {
@@ -380,7 +429,20 @@ RemoteLine parseRemoteLine(String line) {
         OtaMode.parse(kv['ota']),
         kv['signed'] == '1',
         BridgeMode.parse(kv['mode']),
+        kv.containsKey('pt') ? Passthrough.parse(kv['pt']) : null,
       );
+    case 'passthrough' when words.length >= 2:
+      final kv = _keyValues(words.skip(2));
+      return RemotePassthrough(
+        Passthrough.parse(words[1]),
+        kv['state'] ?? 'off',
+        _dash(kv['why']),
+        _int(kv['a2b']),
+        _int(kv['b2a']),
+      );
+    case 'ptchan' when words.length >= 4:
+      final mc = int.tryParse(words[1]), mt = int.tryParse(words[2]);
+      if (mc != null && mt != null) return RemotePtChan(mc, mt, words[3] == 'encrypted');
     case 'ota' when words.length >= 2:
       switch (words[1]) {
         case 'ack' when words.length >= 3:
@@ -520,6 +582,9 @@ class RemoteCommand {
   /// second radio, resets the channel pairs to primary <-> primary and
   /// restarts.
   static Uint8List setMode(BridgeMode m) => _line('mode ${m.word}');
+
+  /// Encrypted passthrough (Meshtastic-to-Meshtastic): off, channels or all.
+  static Uint8List setPassthrough(Passthrough p) => _line('passthrough ${p.word}');
 
   /// Pair with the radio again from scratch, right now.
   static Uint8List pair(RemoteRadioId r) => _line('pair ${r.tag}');

@@ -4,6 +4,7 @@ import '../ble/radio_link.dart';
 import '../core/bridge_core.dart';
 import '../core/meshcore_proto.dart';
 import '../core/meshtastic_proto.dart';
+import '../core/passthrough.dart';
 import '../service/bridge_controller.dart';
 import '../service/remote_controller.dart';
 import '../service/settings_store.dart';
@@ -109,6 +110,7 @@ class HomePage extends StatelessWidget {
                   },
                 ),
               _ChannelsCard(controller: c),
+              if (c.mode.twoMeshtastic) _PassthroughCard(controller: c),
               const SizedBox(height: 8),
               FilledButton.icon(
                 icon: Icon(c.running ? Icons.stop : Icons.play_arrow),
@@ -308,6 +310,9 @@ class _ChannelsCard extends StatelessWidget {
             ListTile(
               dense: true,
               title: Text(pairLabel(p, c.mode)),
+              subtitle: c.mode.twoMeshtastic && c.config.passthrough != Passthrough.off && c.running
+                  ? Text(c.pairPassesEncrypted(p) ? 'crosses encrypted (same channel on both radios)' : 'crosses as tagged text')
+                  : null,
               trailing: IconButton(
                 tooltip: 'Remove',
                 icon: const Icon(Icons.delete_outline),
@@ -315,6 +320,59 @@ class _ChannelsCard extends StatelessWidget {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// Meshtastic-to-Meshtastic: whether channels with the same name and key on
+/// both radios cross as the original encrypted packets.
+class _PassthroughCard extends StatelessWidget {
+  final BridgeController controller;
+  const _PassthroughCard({required this.controller});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final small = Theme.of(context).textTheme.bodySmall;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('Encrypted passthrough', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            SegmentedButton<Passthrough>(
+              segments: const [
+                ButtonSegment(value: Passthrough.off, label: Text('Off')),
+                ButtonSegment(value: Passthrough.channels, label: Text('Channels')),
+                ButtonSegment(value: Passthrough.all, label: Text('Channels + DMs')),
+              ],
+              selected: {c.config.passthrough},
+              onSelectionChanged: c.busy ? null : (v) => c.updateConfig(c.config.copyWith(passthrough: v.first)),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Off: every channel pair crosses as tagged text ("[MTA] Name: hi").\n'
+              'Channels: a pair whose two slots hold the same channel (same name AND key, e.g. a private '
+              'channel both groups kept) crosses as the original encrypted messages: the real sender, in that '
+              'channel, no tag. The bridge never sees the text. Other pairs stay tagged text.\n'
+              'Channels + DMs: also direct messages to people on the other mesh.\n'
+              'The first time, the bridge turns on MQTT "proxy to client" and channel uplink/downlink on both '
+              'radios; they restart once.',
+              style: small,
+            ),
+            if (c.running && c.config.passthrough != Passthrough.off) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Status: ${c.passthroughState}${c.passthroughDetail.isEmpty ? '' : ' (${c.passthroughDetail})'}'
+                ' · A → B ${c.passedAtoB} · B → A ${c.passedBtoA}',
+                style: small,
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

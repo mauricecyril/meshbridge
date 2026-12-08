@@ -382,8 +382,9 @@ static void forgetBond(const char *addr) {
 }
 
 static void sendStatus(uint8_t to) {
-  out(to, "hello meshbridge-ble proto=%d fw=%s hw=%s board=%s ota=%s signed=%d mode=%s", CONTROL_PROTOCOL, FW_VERSION,
-      hwChipName(), otaBoard(), otaMode(), otaSigned() ? 1 : 0, modeName(radiosMode()));
+  out(to, "hello meshbridge-ble proto=%d fw=%s hw=%s board=%s ota=%s signed=%d mode=%s pt=%s", CONTROL_PROTOCOL,
+      FW_VERSION, hwChipName(), otaBoard(), otaMode(), otaSigned() ? 1 : 0, modeName(radiosMode()),
+      passthroughName(g_settings.passthrough));
   radioStatusLine(RADIO_MT, to);
   radioStatusLine(RADIO_MC, to);
   for (uint8_t i = 0; i < g_settings.pairs.n; i++) {
@@ -391,6 +392,7 @@ static void sendStatus(uint8_t to) {
     out(to, "chan %u %u %s", p.mc, p.mt, directionName(p.dir));
   }
   out(to, "chan-end %u", g_settings.pairs.n);
+  passthroughStatusLine(to);
   out(to, "stats tomt=%u tomc=%u dropped=%u heap=%u up=%u pairing=%d boot=%s", (unsigned)g_stats.toMt,
       (unsigned)g_stats.toMc, (unsigned)g_stats.dropped, (unsigned)hwFreeHeap(), (unsigned)(millis() / 1000),
       pairingOpen() ? 1 : 0, g_bootReason);
@@ -401,6 +403,8 @@ static void printHelp(uint8_t to) {
   if (radiosMode() == MODE_MT_MT) {
     out(to, "help Meshtastic-to-Meshtastic mode: mt (or a) = Meshtastic radio A, mc (or b) = Meshtastic radio B;");
     out(to, "help   chan add <B slot 0-7> <A slot 0-7> [both|a2b|b2a]");
+    out(to, "help passthrough [off|channels|all]  same channel (name and key) on both radios: pass the");
+    out(to, "help   original encrypted packets instead of tagged text; all = also direct messages");
   }
   static const char *lines[] = {
       "mode [mc-mt|mt-mt]             show or change what is bridged (MeshCore-Meshtastic or two Meshtastic)",
@@ -454,6 +458,15 @@ void handleCommand(char *line, uint8_t replyTo) {
     saveSettings();
     out(replyTo, "ok mode %s", modeName(m));
     bridgeReboot("restart");
+  } else if (!strcmp(cmd, "passthrough")) {
+    Passthrough p;
+    if (argc < 2) { passthroughStatusLine(replyTo); out(replyTo, "ok passthrough"); return; }
+    if (!parsePassthrough(argv[1], p)) { out(replyTo, "err passthrough usage: passthrough <off|channels|all>"); return; }
+    g_settings.passthrough = p;
+    saveSettings();
+    passthroughReplan();
+    out(replyTo, "ok passthrough %s%s", passthroughName(p),
+        p != PT_OFF && g_settings.mode != MODE_MT_MT ? " (used in mt-mt mode only)" : "");
   } else if (!strcmp(cmd, "status")) {
     sendStatus(replyTo);
   } else if (!strcmp(cmd, "scan")) {
@@ -510,6 +523,7 @@ void handleCommand(char *line, uint8_t replyTo) {
       return;
     }
     saveSettings();
+    passthroughReplan();  // which pairs pass through may have changed
     out(replyTo, "ok chan");
     for (uint8_t i = 0; i < g_settings.pairs.n; i++)
       out(TO_ALL, "chan %u %u %s", g_settings.pairs.p[i].mc, g_settings.pairs.p[i].mt, directionName(g_settings.pairs.p[i].dir));

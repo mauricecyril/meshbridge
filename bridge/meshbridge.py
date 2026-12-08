@@ -387,19 +387,23 @@ MQTT_PROXY_ADDRESS = "127.0.0.1"  # never contacted; a private address lets ever
 PKI_CHANNEL_ID = "PKI"            # channel id of encrypted direct messages in an envelope
 
 
+# Display names the firmware gives each modem preset (DisplayFormatters.cpp).
+# VERY_LONG_SLOW (2) and any preset this table does not know get "", which
+# never matches a channel, so such a slot is simply not passed through.
+PRESET_NAMES = {0: "LongFast", 1: "LongSlow", 3: "MediumSlow", 4: "MediumFast",
+                5: "ShortSlow", 6: "ShortFast", 7: "LongMod", 8: "ShortTurbo",
+                9: "LongTurbo"}
+
+
 def preset_channel_name(lora) -> str:
     """The name the firmware uses for a primary channel with no name of its own:
     the preset's display name ("LongFast", "LongMod", ...), or "Custom"."""
     try:
-        from meshtastic.protobuf import config_pb2
         if not lora.use_preset:
             return "Custom"
-        name = config_pb2.Config.LoRaConfig.ModemPreset.Name(lora.modem_preset)
+        return PRESET_NAMES.get(int(lora.modem_preset), "")
     except Exception:
         return ""
-    if name == "LONG_MODERATE":
-        return "LongMod"
-    return "".join(w.capitalize() for w in name.split("_"))
 
 
 def channel_identity(iface, slot: int) -> tuple[str, bytes] | None:
