@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../ble/radio_link.dart';
 import '../core/bridge_core.dart';
+import '../core/passthrough.dart';
 import '../core/remote_proto.dart';
 import '../service/remote_controller.dart';
 import 'channel_pair_dialog.dart';
@@ -139,6 +140,7 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
                 _modeCard(context),
                 for (final r in RemoteRadioId.values) _radioCard(context, c.radios[r]!),
                 _pairsCard(context),
+                if (c.mode.twoMeshtastic) _passthroughCard(context),
                 _statsCard(context),
                 _firmwareCard(context),
                 Wrap(
@@ -376,7 +378,11 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
         children: [
           ListTile(
             title: const Text('Channel pairs'),
-            subtitle: const Text('Only these channels are bridged. Direct messages never are.'),
+            subtitle: Text(
+              c.mode.twoMeshtastic && (c.hello?.passthrough ?? Passthrough.off) == Passthrough.all
+                  ? 'Only these channels are bridged. Direct messages cross encrypted (passthrough).'
+                  : 'Only these channels are bridged. Direct messages never are.',
+            ),
             trailing: IconButton(
               tooltip: 'Add pair',
               icon: const Icon(Icons.add),
@@ -396,6 +402,9 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
             ListTile(
               dense: true,
               title: Text(pairLabel(p, c.mode)),
+              subtitle: c.mode.twoMeshtastic && (c.passthrough?.setting ?? Passthrough.off) != Passthrough.off
+                  ? Text(c.pairCrossesEncrypted(p) ? 'crosses encrypted (same channel on both radios)' : 'crosses as tagged text')
+                  : null,
               trailing: IconButton(
                 tooltip: 'Remove',
                 icon: const Icon(Icons.delete_outline),
@@ -403,6 +412,58 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  /// Meshtastic-to-Meshtastic: whether channels with the same name and key
+  /// on both radios cross as the original encrypted packets.
+  Widget _passthroughCard(BuildContext context) {
+    final small = Theme.of(context).textTheme.bodySmall;
+    if (!c.supportsPassthrough) {
+      return const Card(
+        child: ListTile(
+          leading: Icon(Icons.lock_outline),
+          title: Text('Encrypted passthrough'),
+          subtitle: Text('Update the bridge firmware to pass encrypted channels and direct messages through.'),
+        ),
+      );
+    }
+    final current = c.passthrough?.setting ?? c.hello?.passthrough ?? Passthrough.off;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('Encrypted passthrough', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            SegmentedButton<Passthrough>(
+              segments: const [
+                ButtonSegment(value: Passthrough.off, label: Text('Off')),
+                ButtonSegment(value: Passthrough.channels, label: Text('Channels')),
+                ButtonSegment(value: Passthrough.all, label: Text('Channels + DMs')),
+              ],
+              selected: {current},
+              onSelectionChanged: (v) => c.setPassthrough(v.first),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Off: every channel pair crosses as tagged text ("[MTA] Name: hi").\n'
+              'Channels: a pair whose two slots hold the same channel (same name AND key) crosses as the original '
+              'encrypted messages: the real sender, in that channel, no tag. The bridge never sees the text. '
+              'Other pairs stay tagged text.\n'
+              'Channels + DMs: also direct messages to people on the other mesh.\n'
+              'The first time, the bridge turns on MQTT "proxy to client" and channel uplink/downlink on both '
+              'radios; they restart once.',
+              style: small,
+            ),
+            if (c.passthrough case final pt? when pt.setting != Passthrough.off) ...[
+              const SizedBox(height: 8),
+              Text('Status: ${pt.stateText} · A → B ${pt.aToB} · B → A ${pt.bToA}', style: small),
+            ],
+          ],
+        ),
       ),
     );
   }

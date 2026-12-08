@@ -79,3 +79,16 @@ direction = "both"
 # meshtastic = 0        # radio A's slot (0 = primary)
 # meshtastic_b = 0      # radio B's slot
 # direction = "both"    # "both", "a_to_b" or "b_to_a"
+#
+# Encrypted passthrough (Meshtastic-to-Meshtastic only, off by default). A channel pair whose
+# two slots hold the same channel (same name AND same key) then crosses as the original
+# encrypted packets instead of "[MTA] Name: text": people on the other mesh see the real sender
+# and the message in that channel, and the bridge never sees the text. Pairs with different
+# names or keys stay tagged text. Direct messages cross too, when the recipient is on the other
+# mesh. On first start the bridge turns on what the radios need (MQTT through the client,
+# channel uplink / downlink) and the radios restart once. Guide: docs/meshtastic-to-meshtastic.md
+#
+# [bridge]
+# passthrough = true
+# passthrough_dms = true            # also pass encrypted direct messages
+# passthrough_limit_per_min = 20    # packets a minute in each direction (1-120)

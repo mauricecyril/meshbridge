@@ -12,6 +12,7 @@ import '../ble/ble_transport.dart';
 import '../ble/radio_link.dart';
 import '../ble/remote_bridge_link.dart';
 import '../core/bridge_core.dart';
+import '../core/passthrough.dart';
 import '../core/remote_proto.dart';
 import '../firmware/esp_ota.dart' show OtaChannel;
 import 'bridge_controller.dart' show LogEntry;
@@ -41,6 +42,16 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
   };
   List<ChannelPair> pairs = const [];
   RemoteStats? stats;
+
+  /// Encrypted passthrough as the bridge last reported it, and which pairs
+  /// cross encrypted ("B slot/A slot" keys).
+  RemotePassthrough? passthrough;
+  final Set<String> encryptedPairs = {};
+
+  /// True if the bridge's firmware has encrypted passthrough.
+  bool get supportsPassthrough => hello?.passthrough != null;
+
+  bool pairCrossesEncrypted(ChannelPair p) => encryptedPairs.contains('${p.meshcore}/${p.meshtastic}');
 
   /// Radios found by the last scan, by address. Bounded.
   final Map<String, RemoteFound> found = {};
@@ -259,6 +270,14 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
 
   Future<bool> reconnectRadios() => _send(RemoteCommand.reconnect());
 
+  /// Encrypted passthrough (Meshtastic-to-Meshtastic): off, channels or all.
+  Future<bool> setPassthrough(Passthrough p) async {
+    if (!supportsPassthrough) return false;
+    final ok = await _send(RemoteCommand.setPassthrough(p));
+    if (ok) await refresh();
+    return ok;
+  }
+
   /// Switches the bridge to [m]. The bridge restarts (the app reconnects by
   /// itself) with the second radio forgotten and channel pairs reset.
   Future<bool> setMode(BridgeMode m) async {
@@ -336,6 +355,12 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
         _incomingPairs.clear();
       case RemoteStats():
         stats = line;
+      case RemotePassthrough():
+        if (passthrough?.state != line.state) _log('Encrypted passthrough: ${line.stateText}');
+        passthrough = line;
+        encryptedPairs.clear();
+      case RemotePtChan():
+        if (encryptedPairs.length < 64 && line.encrypted) encryptedPairs.add('${line.meshcore}/${line.meshtastic}');
       case RemoteFoundLine(found: final f):
         if (found.length < _maxFound || found.containsKey(f.address)) {
           found[f.address] = f;

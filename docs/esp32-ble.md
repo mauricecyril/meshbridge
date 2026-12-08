@@ -446,7 +446,7 @@ Replies are `ok <command>` or `err <command> <reason>`, plus data lines.
 | Command | What it does |
 |---|---|
 | `help` | list commands |
-| `status` | `hello` (with `mode=mc-mt` or `mode=mt-mt`), both `radio` lines, every `chan` pair, `chan-end`, `stats` (counters, free memory, uptime, pairing window, `boot=` reason for the last start) |
+| `status` | `hello` (with `mode=mc-mt` or `mode=mt-mt`, and `pt=off\|channels\|all`), both `radio` lines, every `chan` pair, `chan-end`, the `passthrough` line and one `ptchan` line per pair, `stats` (counters, free memory, uptime, pairing window, `boot=` reason for the last start) |
 | `mode` / `mode <mc-mt\|mt-mt>` | show / change what is bridged: MeshCore ⇄ Meshtastic, or two Meshtastic radios. Changing it forgets the radio in the `mc` slot, resets the pairs to `0 0 both` and restarts. In `mt-mt` the `mt` slot is Meshtastic radio A and the `mc` slot radio B; `a` / `b` and the directions `a2b` / `b2a` are accepted too, and `chan add` takes radio B's slot (0-7) first. See [meshtastic-to-meshtastic.md](meshtastic-to-meshtastic.md) |
 | `scan [seconds]` | bridge scans for Meshtastic / MeshCore radios (1–30 s, default 10); prints `found <address> <mt\|mc> <rssi> <name>` then `scan done` |
 | `radio <mt\|mc> <address> [pin]` | choose a radio (and its 6-digit PIN). Changing the address forgets the old radio's pairing and PIN |
@@ -457,6 +457,7 @@ Replies are `ok <command>` or `err <command> <reason>`, plus data lines.
 | `test` | send `meshbridge: test message from the bridge` into both meshes on the first channel pair; replies `ok test mt=<sent\|not_ready> mtch=<n> mc=<sent\|not_ready> mcch=<n>` |
 | `chan add <mc 0-39> <mt 0-7> [both\|mc2mt\|mt2mc]` | bridge a channel pair (default both ways; same pair again changes its direction) |
 | `chan del <mc> <mt>` / `chan clear` | remove one / all pairs |
+| `passthrough` / `passthrough <off\|channels\|all>` | show / set encrypted passthrough (`mt-mt` mode only; saved). `channels`: pairs whose two slots hold the same channel (name and key) cross as the original encrypted packets; `all`: also direct messages. The first time, both radios get MQTT-through-the-client and channel uplink/downlink turned on and restart once. Replies with `passthrough <setting> state=<off\|waiting\|setting_up\|on\|error> why=<reason> a2b=<n> b2a=<n>`, then `ptchan <B slot> <A slot> encrypted\|text` per pair. See [meshtastic-to-meshtastic.md](meshtastic-to-meshtastic.md#8-encrypted-passthrough-channels-and-direct-messages) |
 | `reconnect [mt\|mc]` | drop and redo the radio connection(s), keeping pairings |
 | `pairing` | open the phone pairing window for 2 minutes |
 | `passkey` | show the phone passkey (**USB console only**) |

@@ -415,13 +415,29 @@ class MeshtasticLink : public RadioLink {
   explicit MeshtasticLink(RadioId id) : RadioLink(id, MT_SERVICE) {}
 
   uint32_t myNum() const { return m_myNum; }
+  // Encrypted passthrough: what the radio told us in its last config download.
+  const MtRadioCfg &config() const { return m_cfg; }
+  uint32_t configGen() const { return m_cfgGen; }  // counts completed config downloads
+  PtNodeTable &nodes() { return m_nodes; }
 
   bool send(uint8_t channel, const char *text) {
     uint8_t buf[300];
     size_t n = mtEncodeText(buf, sizeof(buf), text, strlen(text), channel, hwRandom() | 1, MT_HOP_LIMIT);
+    return sendRaw(buf, n);
+  }
+
+  // Writes one ready-made ToRadio message.
+  bool sendRaw(const uint8_t *buf, size_t n) {
     if (!n || !m_toRadio) return false;
     if (!m_toRadio->writeValue(buf, n, true)) { fail("link_lost", "write failed"); return false; }
     return true;
+  }
+
+  // Sends an AdminMessage to the radio itself (settings, add_contact).
+  bool sendAdmin(const uint8_t *admin, size_t n) {
+    if (!n || !m_myNum) return false;
+    uint8_t buf[480];
+    return sendRaw(buf, mtEncodeAdmin(buf, sizeof(buf), m_myNum, hwRandom() | 1, admin, n));
   }
 
  protected:
@@ -441,6 +457,7 @@ class MeshtasticLink : public RadioLink {
     if (!m_toRadio->writeValue(buf, n, true)) return false;
     m_drain = true;
     m_lastHeard = millis();
+    m_cfg.clear();  // filled in again by this config download
     return true;
   }
 
@@ -484,10 +501,19 @@ class MeshtasticLink : public RadioLink {
         m_myNum = ev.num;
         break;
       case MT_NODE_INFO:
-        rememberName(ev.num, ev.shortName, ev.shortNameLen);
+      case MT_USER:
+        m_nodes.update(ev);
+        break;
+      case MT_CHANNEL:
+      case MT_LORA:
+      case MT_MQTT:
+        m_cfg.onEvent(ev);
+        break;
+      case MT_MQTT_PROXY:
+        if (m_configDone) passthroughFromRadio(m_id, ev);
         break;
       case MT_CONFIG_COMPLETE:
-        if (ev.configId == m_nonce) { m_configDone = true; markReady(); }
+        if (ev.configId == m_nonce) { m_configDone = true; m_cfgGen++; markReady(); }
         break;
       case MT_REBOOTED:
         fail("rebooted", "radio rebooted");
@@ -502,22 +528,16 @@ class MeshtasticLink : public RadioLink {
     }
   }
 
-  // Node number -> short name; fixed table, round-robin replacement.
-  struct NodeName { uint32_t num; char shortName[12]; };
-  NodeName m_names[64] = {};
-  uint8_t m_namesNext = 0;
+  // Node number -> short name (and, for passthrough, public key and where
+  // it was heard); fixed table, oldest entry replaced first.
+  PtNodeTable m_nodes = {};
+  MtRadioCfg m_cfg = {};
+  uint32_t m_cfgGen = 0;
   char m_nameBuf[12];
 
-  void rememberName(uint32_t num, const uint8_t *name, size_t len) {
-    if (!num || !name || !len) return;
-    NodeName *slot = nullptr;
-    for (auto &n : m_names) if (n.num == num) { slot = &n; break; }
-    if (!slot) { slot = &m_names[m_namesNext]; m_namesNext = (m_namesNext + 1) % 64; }
-    slot->num = num;
-    sanitizeText(name, len, slot->shortName, sizeof(slot->shortName));
-  }
   const char *nameFor(uint32_t num) {
-    for (auto &n : m_names) if (n.num == num && n.shortName[0]) return n.shortName;
+    const PtNode *n = m_nodes.find(num);
+    if (n && n->shortName[0]) return n->shortName;
     snprintf(m_nameBuf, sizeof(m_nameBuf), "!%08x", (unsigned)num);
     return m_nameBuf;
   }
@@ -708,6 +728,34 @@ bool radioSend(RadioId r, uint8_t channel, const char *text) {
 }
 
 bool radioHasAddress(RadioId r) { return linkFor(r)->hasAddress(); }
+
+// Encrypted passthrough (Meshtastic-to-Meshtastic mode only).
+static MeshtasticLink *mtLinkFor(RadioId r) {
+  if (r == RADIO_MT) return &s_mt;
+  return s_mode == MODE_MT_MT ? &s_mtB : nullptr;
+}
+const MtRadioCfg *radioMtConfig(RadioId r, uint32_t *gen) {
+  MeshtasticLink *l = mtLinkFor(r);
+  if (!l || !l->ready()) return nullptr;
+  if (gen) *gen = l->configGen();
+  return &l->config();
+}
+uint32_t radioMtNum(RadioId r) {
+  MeshtasticLink *l = mtLinkFor(r);
+  return l ? l->myNum() : 0;
+}
+PtNodeTable *radioMtNodes(RadioId r) {
+  MeshtasticLink *l = mtLinkFor(r);
+  return l ? &l->nodes() : nullptr;
+}
+bool radioSendRaw(RadioId r, const uint8_t *buf, size_t n) {
+  MeshtasticLink *l = mtLinkFor(r);
+  return l && l->ready() && l->sendRaw(buf, n);
+}
+bool radioSendAdmin(RadioId r, const uint8_t *admin, size_t n) {
+  MeshtasticLink *l = mtLinkFor(r);
+  return l && l->ready() && l->sendAdmin(admin, n);
+}
 
 bool isRadioAddress(const char *addr) {
   for (const auto &r : g_settings.radio)

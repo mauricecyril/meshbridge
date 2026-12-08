@@ -108,6 +108,41 @@ static void fuzzMeshtastic(const uint8_t *d, size_t n) {
       touch(f.data, f.len);
     }
   }
+  // Passthrough: config events, envelopes and the rules never read outside
+  // the input, and the settings written back always fit.
+  if (mtDecodeFromRadio(d, n, ev)) {
+    static MtRadioCfg cfg;
+    cfg.onEvent(ev);
+    char id[PT_ID_MAX + 1];
+    for (uint8_t s = 0; s <= MT_MAX_SLOT; s++)
+      if (cfg.channelId(s, id)) must(strlen(id) <= PT_ID_MAX);
+    PtChanges x = ptNeeded(cfg, 0xFF, 0xFF);
+    static uint8_t admin[400];
+    if (cfg.haveMqtt && !cfg.mqttTooBig) must(ptAdminSetMqtt(admin, sizeof(admin), cfg) > 0);
+    if (cfg.haveLora && !cfg.loraTooBig) must(ptAdminSetLora(admin, sizeof(admin), cfg) > 0);
+    for (uint8_t s = 0; s <= MT_MAX_SLOT; s++)
+      if (cfg.ch[s].present && !cfg.ch[s].tooBig) must(ptAdminSetChannel(admin, sizeof(admin), cfg, s, true, true) > 0);
+    (void)x;
+    static PtNodeTable nodes;
+    nodes.update(ev);
+    if (ev.kind == MT_MQTT_PROXY) {
+      must(ev.proxy >= d && ev.proxy + ev.proxyLen <= d + n);
+      MtEnvelope e;
+      if (mtParseEnvelope(ev.topic, ev.topicLen, ev.data, ev.dataLen, e)) {
+        must(strlen(e.channelId) <= PT_ID_MAX && strlen(e.gatewayId) < sizeof(e.gatewayId));
+        static PtFilter flt;
+        static PtPlan plan;
+        PtContext ctx = {1, 2, 1, (d[0] & 1) != 0, (d[0] & 2) != 0};
+        must(ptCheck(flt, plan, d[0] & 1, e, ctx, n * 1000, 600000, 6, 20) <= PT_LIMIT);
+      }
+      static uint8_t out[600];
+      must(mtEncodeProxy(out, sizeof(out), ev.proxy, ev.proxyLen) > 0 || ev.proxyLen > 590);
+    }
+  }
+  {
+    MtEnvelope e;
+    if (mtParseEnvelope((const uint8_t *)"msh/2/e/", 8, d, n, e)) must(e.encrypted && !e.decoded);
+  }
   // Re-encoding the text must always fit and stay parseable.
   uint8_t buf[300];
   size_t len = mtEncodeText(buf, sizeof(buf), (const char *)d, n, d[0] % 8, 0x12345678, 3);

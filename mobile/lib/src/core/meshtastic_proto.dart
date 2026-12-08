@@ -14,7 +14,24 @@
 //   Data       { PortNum portnum = 1; bytes payload = 2; }
 //   MyNodeInfo { uint32 my_node_num = 1; }
 //   NodeInfo   { uint32 num = 1; User user = 2; }
-//   User       { string id = 1; string long_name = 2; string short_name = 3; }
+//   User       { string id = 1; string long_name = 2; string short_name = 3;
+//                bytes public_key = 8; }
+//
+// For encrypted passthrough (Meshtastic-to-Meshtastic, see passthrough.dart):
+//   FromRadio  { Config config = 5; ModuleConfig moduleConfig = 9;
+//                Channel channel = 10; MqttClientProxyMessage mqttClientProxyMessage = 14; }
+//   MeshPacket { bytes encrypted = 5; bool via_mqtt = 14; }
+//   NodeInfo   { bool via_mqtt = 8; }
+//   Config     { LoRaConfig lora = 6; }
+//   LoRaConfig { bool use_preset = 1; ModemPreset modem_preset = 2; bool ignore_mqtt = 104; }
+//   ModuleConfig { MQTTConfig mqtt = 1; }
+//   MQTTConfig { bool enabled = 1; string address = 2; bool encryption_enabled = 5;
+//                bool json_enabled = 6; bool proxy_to_client_enabled = 9;
+//                bool map_reporting_enabled = 10; }
+//   Channel    { int32 index = 1; ChannelSettings settings = 2; Role role = 3; }
+//   ChannelSettings { bytes psk = 2; string name = 3; bool uplink_enabled = 5;
+//                bool downlink_enabled = 6; }
+//   MqttClientProxyMessage { string topic = 1; bytes data = 2; }
 
 import 'dart:convert';
 import 'dart:typed_data';
@@ -76,7 +93,13 @@ class MtNodeInfo extends MtEvent {
   final int num;
   final String shortName;
   final String longName;
-  const MtNodeInfo(this.num, this.shortName, this.longName);
+
+  /// The node's 32-byte public key (for direct messages), if it has one.
+  final Uint8List? publicKey;
+
+  /// Known only through MQTT, not heard over the air.
+  final bool viaMqtt;
+  const MtNodeInfo(this.num, this.shortName, this.longName, {this.publicKey, this.viaMqtt = false});
 }
 
 class MtText extends MtEvent {
@@ -86,6 +109,9 @@ class MtText extends MtEvent {
   final int id;
   final int rxTime; // seconds since epoch per the radio's clock, 0 if unknown
   final String text;
+
+  /// Came over MQTT (an MQTT gateway or a bridge's encrypted passthrough).
+  final bool viaMqtt;
   const MtText({
     required this.from,
     required this.to,
@@ -93,7 +119,52 @@ class MtText extends MtEvent {
     required this.id,
     required this.rxTime,
     required this.text,
+    this.viaMqtt = false,
   });
+}
+
+/// One of the radio's channel slots (config download).
+class MtChannel extends MtEvent {
+  final int index;
+  final int role;
+  final String name;
+  final Uint8List psk;
+  final bool uplink;
+  final bool downlink;
+  final Uint8List settings; // the whole ChannelSettings
+  const MtChannel(this.index, this.role, this.name, this.psk, this.uplink, this.downlink, this.settings);
+}
+
+/// The radio's LoRa settings (config download).
+class MtLora extends MtEvent {
+  final Uint8List raw;
+  final bool usePreset;
+  final int preset;
+  final bool ignoreMqtt;
+  const MtLora(this.raw, this.usePreset, this.preset, this.ignoreMqtt);
+}
+
+/// The radio's MQTT module settings (config download).
+class MtMqtt extends MtEvent {
+  final Uint8List raw;
+  final bool enabled, proxy, encryption, json, mapReporting;
+  final String address;
+  const MtMqtt(this.raw, {
+    required this.enabled,
+    required this.proxy,
+    required this.encryption,
+    required this.json,
+    required this.mapReporting,
+    required this.address,
+  });
+}
+
+/// An MQTT message the radio hands to us (encrypted passthrough).
+class MtProxy extends MtEvent {
+  final Uint8List raw; // the whole MqttClientProxyMessage
+  final String topic;
+  final Uint8List data;
+  const MtProxy(this.raw, this.topic, this.data);
 }
 
 class MtConfigComplete extends MtEvent {
@@ -122,6 +193,14 @@ MtEvent decodeFromRadio(Uint8List bytes) {
         result = _decodeMyInfo(f.asBytes);
       case 4 when f.wireType == WireType.lengthDelimited:
         result = _decodeNodeInfo(f.asBytes);
+      case 5 when f.wireType == WireType.lengthDelimited:
+        result = _decodeConfig(f.asBytes) ?? result;
+      case 9 when f.wireType == WireType.lengthDelimited:
+        result = _decodeModuleConfig(f.asBytes) ?? result;
+      case 10 when f.wireType == WireType.lengthDelimited:
+        result = _decodeChannel(f.asBytes);
+      case 14 when f.wireType == WireType.lengthDelimited:
+        result = _decodeProxy(f.asBytes);
       case 7 when f.wireType == WireType.varint:
         result = MtConfigComplete(f.intValue);
       case 8 when f.wireType == WireType.varint:
@@ -144,31 +223,129 @@ MtEvent _decodeMyInfo(Uint8List bytes) {
 MtEvent _decodeNodeInfo(Uint8List bytes) {
   final r = ProtoReader(bytes);
   var num = 0;
-  var names = ('', '');
+  (String, String, Uint8List?) user = ('', '', null);
+  var via = false;
   while (r.hasMore) {
     final f = r.next();
     if (f.number == 1 && f.wireType == WireType.varint) num = f.intValue & 0xFFFFFFFF;
-    if (f.number == 2 && f.wireType == WireType.lengthDelimited) names = _decodeUser(f.asBytes);
+    if (f.number == 2 && f.wireType == WireType.lengthDelimited) user = _decodeUser(f.asBytes);
+    if (f.number == 8 && f.wireType == WireType.varint) via = f.intValue != 0;
   }
-  return MtNodeInfo(num, names.$1, names.$2);
+  return MtNodeInfo(num, user.$1, user.$2, publicKey: user.$3, viaMqtt: via);
 }
 
-/// Returns (short_name, long_name).
-(String, String) _decodeUser(Uint8List bytes) {
+/// Returns (short_name, long_name, public_key).
+(String, String, Uint8List?) _decodeUser(Uint8List bytes) {
   final r = ProtoReader(bytes);
   var short = '', long = '';
+  Uint8List? key;
   while (r.hasMore) {
     final f = r.next();
     if (f.wireType != WireType.lengthDelimited) continue;
     if (f.number == 2) long = f.asString;
     if (f.number == 3) short = f.asString;
+    if (f.number == 8 && f.asBytes.length == 32) key = Uint8List.fromList(f.asBytes);
   }
-  return (short, long);
+  return (short, long, key);
+}
+
+bool _flag(ProtoField f) => f.wireType == WireType.varint && f.intValue != 0;
+
+MtEvent? _decodeConfig(Uint8List bytes) {
+  final r = ProtoReader(bytes);
+  MtEvent? result;
+  while (r.hasMore) {
+    final f = r.next();
+    if (f.number != 6 || f.wireType != WireType.lengthDelimited) continue;
+    final raw = Uint8List.fromList(f.asBytes);
+    final l = ProtoReader(raw);
+    var usePreset = false, ignoreMqtt = false;
+    var preset = 0;
+    while (l.hasMore) {
+      final g = l.next();
+      if (g.number == 1) usePreset = _flag(g);
+      if (g.number == 2 && g.wireType == WireType.varint) preset = g.intValue;
+      if (g.number == 104) ignoreMqtt = _flag(g);
+    }
+    result = MtLora(raw, usePreset, preset, ignoreMqtt);
+  }
+  return result;
+}
+
+MtEvent? _decodeModuleConfig(Uint8List bytes) {
+  final r = ProtoReader(bytes);
+  MtEvent? result;
+  while (r.hasMore) {
+    final f = r.next();
+    if (f.number != 1 || f.wireType != WireType.lengthDelimited) continue;
+    final raw = Uint8List.fromList(f.asBytes);
+    final m = ProtoReader(raw);
+    var enabled = false, proxy = false, encryption = false, json = false, map = false;
+    var address = '';
+    while (m.hasMore) {
+      final g = m.next();
+      switch (g.number) {
+        case 1:
+          enabled = _flag(g);
+        case 2 when g.wireType == WireType.lengthDelimited:
+          address = g.asString;
+        case 5:
+          encryption = _flag(g);
+        case 6:
+          json = _flag(g);
+        case 9:
+          proxy = _flag(g);
+        case 10:
+          map = _flag(g);
+      }
+    }
+    result = MtMqtt(raw, enabled: enabled, proxy: proxy, encryption: encryption, json: json, mapReporting: map, address: address);
+  }
+  return result;
+}
+
+MtEvent _decodeChannel(Uint8List bytes) {
+  final r = ProtoReader(bytes);
+  var index = 0, role = 0;
+  var name = '';
+  var psk = Uint8List(0), settings = Uint8List(0);
+  var up = false, down = false;
+  while (r.hasMore) {
+    final f = r.next();
+    if (f.number == 1 && f.wireType == WireType.varint) index = f.intValue;
+    if (f.number == 3 && f.wireType == WireType.varint) role = f.intValue;
+    if (f.number == 2 && f.wireType == WireType.lengthDelimited) {
+      settings = Uint8List.fromList(f.asBytes);
+      final s = ProtoReader(settings);
+      while (s.hasMore) {
+        final g = s.next();
+        if (g.number == 2 && g.wireType == WireType.lengthDelimited) psk = Uint8List.fromList(g.asBytes);
+        if (g.number == 3 && g.wireType == WireType.lengthDelimited) name = g.asString;
+        if (g.number == 5) up = _flag(g);
+        if (g.number == 6) down = _flag(g);
+      }
+    }
+  }
+  return MtChannel(index, role, name, psk, up, down, settings);
+}
+
+MtEvent _decodeProxy(Uint8List bytes) {
+  final raw = Uint8List.fromList(bytes);
+  final r = ProtoReader(raw);
+  var topic = '';
+  var data = Uint8List(0);
+  while (r.hasMore) {
+    final f = r.next();
+    if (f.number == 1 && f.wireType == WireType.lengthDelimited) topic = f.asString;
+    if (f.number == 2 && f.wireType == WireType.lengthDelimited) data = f.asBytes;
+  }
+  return MtProxy(raw, topic, data);
 }
 
 MtEvent _decodePacket(Uint8List bytes) {
   final r = ProtoReader(bytes);
   var from = 0, to = 0, channel = 0, id = 0, rxTime = 0;
+  var via = false;
   Uint8List? decoded;
   while (r.hasMore) {
     final f = r.next();
@@ -185,6 +362,8 @@ MtEvent _decodePacket(Uint8List bytes) {
         id = f.intValue;
       case 7 when f.wireType == WireType.fixed32:
         rxTime = f.intValue;
+      case 14 when f.wireType == WireType.varint:
+        via = f.intValue != 0;
     }
   }
   // Packets the radio could not decrypt arrive with `encrypted` instead of
@@ -207,12 +386,13 @@ MtEvent _decodePacket(Uint8List bytes) {
       id: id,
       rxTime: rxTime,
       text: utf8.decode(payload, allowMalformed: true),
+      viaMqtt: via,
     );
   }
   if (port == PortNum.nodeInfo) {
     // A node announcing its User record: keeps our name table fresh.
-    final (short, long) = _decodeUser(payload);
-    return MtNodeInfo(from, short, long);
+    final (short, long, key) = _decodeUser(payload);
+    return MtNodeInfo(from, short, long, publicKey: key, viaMqtt: via);
   }
   return const MtOther();
 }

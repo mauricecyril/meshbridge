@@ -23,6 +23,19 @@
 // See docs/meshtastic-to-meshtastic.md.
 #define BRIDGE_MODE MODE_MC_MT
 
+// Encrypted passthrough, MODE_MT_MT only (see docs/meshtastic-to-meshtastic.md):
+// PT_OFF       every bridged channel pair crosses as tagged text ("[MTA] Name: hi")
+// PT_CHANNELS  pairs whose two slots hold the same channel (same name AND key)
+//              cross as the original encrypted packets: real sender, same
+//              channel, no tag; the bridge never sees the text. Other pairs
+//              stay tagged text.
+// PT_ALL       PT_CHANNELS, plus encrypted direct messages to people on the
+//              other mesh.
+// The first time it is on, the bridge turns on what the radios need (MQTT
+// through the client, channel uplink / downlink) and they restart once.
+// Can also be changed with the phone app or the "passthrough" command.
+#define PASSTHROUGH PT_OFF
+
 // ---------------------------------------------------------------------------
 // The two radios (preconfigured setup)
 // ---------------------------------------------------------------------------
@@ -144,6 +157,9 @@ static const uint32_t GAP_MC_MS = 3000;    // minimum time between MeshCore tran
 static const uint32_t GAP_MT_MS = 2000;    // minimum time between Meshtastic transmissions
 static const uint32_t DEDUPE_MS = 10UL * 60 * 1000;  // same sender+text relayed once per 10 min
 static const uint32_t WDT_SECONDS = 30;    // hardware watchdog: reboot if loop() stalls
+// Encrypted passthrough limits (airtime: positions and telemetry cross too)
+static const uint8_t PT_SENDER_PER_MIN = 6;   // packets a minute from one sender
+static const uint8_t PT_PER_MIN = 20;         // packets a minute in each direction
 
 // ---------------------------------------------------------------------------
 // Self-recovery (see "How it recovers" in docs/esp32-ble.md)

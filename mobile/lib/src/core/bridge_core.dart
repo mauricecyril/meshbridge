@@ -16,7 +16,10 @@
 //  * Hygiene: control and bidi characters are stripped, names are cut to a
 //    maximum length, long messages are split into numbered parts.
 
+import 'dart:typed_data';
+
 import 'filters.dart';
+import 'passthrough.dart';
 import 'text.dart';
 
 enum Mesh { meshcore, meshtastic, meshtasticB }
@@ -115,6 +118,14 @@ class BridgeConfig {
   final List<String> ignorePrefixes;
   final List<ChannelPair> channels;
 
+  /// Meshtastic-to-Meshtastic only: channel pairs whose two slots hold the
+  /// same channel (name and key) cross as the original encrypted packets
+  /// instead of tagged text ([Passthrough.all]: direct messages too).
+  final Passthrough passthrough;
+
+  /// Encrypted passthrough: packets a minute in each direction.
+  final int passthroughPerMin;
+
   const BridgeConfig({
     this.mode = BridgeMode.meshcoreMeshtastic,
     this.tagFromMeshcore = '[MC]',
@@ -132,6 +143,8 @@ class BridgeConfig {
     this.relayBacklog = false,
     this.ignorePrefixes = const [],
     this.channels = const [ChannelPair(meshcore: 0, meshtastic: 0)],
+    this.passthrough = Passthrough.off,
+    this.passthroughPerMin = 20,
   });
 
   BridgeConfig copyWith({
@@ -144,6 +157,7 @@ class BridgeConfig {
     bool? relayBacklog,
     List<String>? ignorePrefixes,
     List<ChannelPair>? channels,
+    Passthrough? passthrough,
   }) =>
       BridgeConfig(
         mode: mode ?? this.mode,
@@ -162,6 +176,8 @@ class BridgeConfig {
         relayBacklog: relayBacklog ?? this.relayBacklog,
         ignorePrefixes: ignorePrefixes ?? this.ignorePrefixes,
         channels: channels ?? this.channels,
+        passthrough: passthrough ?? this.passthrough,
+        passthroughPerMin: passthroughPerMin,
       );
 
   /// The settings for [newMode]: the channel pairs start over with primary
@@ -179,6 +195,7 @@ class BridgeConfig {
         'relay_backlog': relayBacklog,
         'ignore_prefixes': ignorePrefixes,
         'channels': [for (final c in channels) c.toJson()],
+        'passthrough': passthrough.word,
       };
 
   static BridgeConfig fromJson(Map<String, Object?> j) {
@@ -212,6 +229,7 @@ class BridgeConfig {
             if (p is String && p.isNotEmpty) cleanText(p, 8),
       ],
       channels: rawChannels is List ? channels : d.channels,
+      passthrough: Passthrough.parse(j['passthrough']),
     );
   }
 }
@@ -222,10 +240,14 @@ class Outgoing {
   final int channel;
   final String text;
   final int createdMs;
-  Outgoing(this.target, this.channel, this.text, this.createdMs);
+
+  /// Encrypted passthrough: a ready-made ToRadio message (then [text] is
+  /// only a description for the log).
+  final Uint8List? raw;
+  Outgoing(this.target, this.channel, this.text, this.createdMs, {this.raw});
 
   @override
-  String toString() => '${target.name}#$channel "$text"';
+  String toString() => raw != null ? '${target.name} $text' : '${target.name}#$channel "$text"';
 }
 
 /// Result of offering a heard message to the bridge.
@@ -252,6 +274,10 @@ class BridgeCore {
   /// Meshtastic-to-Meshtastic: radio B's node number. Packets from either of
   /// our radios are never relayed, on either side.
   int? meshtasticBSelfNum;
+
+  /// Encrypted passthrough: the current plan. Its source slots no longer
+  /// relay text (their packets cross encrypted instead).
+  PtPlan? passthroughPlan;
 
   BridgeCore(this.cfg, {Clock? clock})
       : _now = clock ?? monotonicMs,
@@ -330,6 +356,7 @@ class BridgeCore {
     required String shortName,
     required String longName,
     bool heardByB = false,
+    bool viaMqtt = false,
   }) {
     final preferred = cfg.meshtasticLongNames ? longName : shortName;
     final fallback = cfg.meshtasticLongNames ? shortName : longName;
@@ -344,6 +371,10 @@ class BridgeCore {
       return Decision(const [], 'own radio', sender);
     }
     if (to != 0xFFFFFFFF) return Decision(const [], 'direct message', sender);
+    if (twoMt && viaMqtt) return Decision(const [], 'came via MQTT', sender);
+    if (twoMt && (passthroughPlan?.textSkip[heardByB ? 1 : 0].contains(channel) ?? false)) {
+      return Decision(const [], 'passed through encrypted', sender);
+    }
     // Radio A (or the only Meshtastic radio) sends to the pair's other slot;
     // radio B sends to the pair's Meshtastic (A) slot.
     final targets = heardByB

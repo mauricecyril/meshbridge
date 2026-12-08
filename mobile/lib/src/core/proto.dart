@@ -61,6 +61,10 @@ class ProtoWriter {
 
   void message(int field, ProtoWriter sub) => bytes(field, sub.toBytes());
 
+  /// Already-encoded fields, copied as they are (e.g. a radio's own settings
+  /// that we send back with a few fields appended).
+  void rawBytes(List<int> encoded) => _out.add(encoded);
+
   Uint8List toBytes() => _out.toBytes();
 }
 

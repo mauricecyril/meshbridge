@@ -82,9 +82,14 @@ uint32_t meshcoreClock();  // unix time from the MeshCore radio, 0 if unknown
 // (RADIO_MC only in Meshtastic-to-Meshtastic mode: radio B).
 void relayFromMeshCore(const McChannelMsg &m, const char *selfName);
 void relayFromMeshtastic(RadioId heardBy, const MtEvent &ev, const char *senderName);
+// Encrypted passthrough: an MQTT envelope radio `heardBy` handed us.
+void passthroughFromRadio(RadioId heardBy, const MtEvent &ev);
+void passthroughStatusLine(uint8_t sinks);
+void passthroughReplan();  // after a settings change
+bool passthroughSkipsText(int side, uint8_t slot);  // side 0 = heard by A, 1 = heard by B
 
 // Counters shown by "status".
-struct Stats { uint32_t toMt, toMc, dropped, eventsLost; };
+struct Stats { uint32_t toMt, toMc, dropped, eventsLost, ptAtoB, ptBtoA; };
 extern Stats g_stats;
 
 // ---------------------------------------------------------------------------
@@ -103,6 +108,12 @@ void startUserScan(uint32_t seconds);
 bool isRadioAddress(const char *addr);   // true for either configured radio
 bool isOwnMeshtasticNode(uint32_t num);  // node number of one of our Meshtastic radios
 uint8_t radiosMode();                    // the BridgeMode the radios were started in
+// Encrypted passthrough, Meshtastic-to-Meshtastic mode (null / 0 / false otherwise)
+const MtRadioCfg *radioMtConfig(RadioId r, uint32_t *gen);  // null unless the radio is ready
+uint32_t radioMtNum(RadioId r);
+PtNodeTable *radioMtNodes(RadioId r);
+bool radioSendRaw(RadioId r, const uint8_t *buf, size_t n);
+bool radioSendAdmin(RadioId r, const uint8_t *admin, size_t n);
 
 // ---------------------------------------------------------------------------
 // Control: phone service and serial console (control.cpp)

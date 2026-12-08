@@ -553,6 +553,380 @@ static void testOta() {
   CHECK(rx.classify(200, 100) == OtaReceiver::GAP && rx.gap());
 }
 
+// ---- encrypted passthrough ----------------------------------------------
+
+// FromRadio{channel{index, settings{psk, name, uplink, downlink}, role}}
+static size_t ptChannelMsg(uint8_t *out, size_t cap, uint8_t slot, const char *name, const uint8_t *psk,
+                           size_t pskLen, bool up = false, bool down = false, uint8_t role = 2) {
+  uint8_t st[100], ch[120];
+  PbWriter s(st, sizeof(st));
+  s.bytes(2, psk, pskLen);
+  if (name[0]) s.bytes(3, (const uint8_t *)name, strlen(name));
+  if (up) s.uvarint(5, 1);
+  if (down) s.uvarint(6, 1);
+  PbWriter c(ch, sizeof(ch));
+  if (slot) c.uvarint(1, slot);
+  c.bytes(2, st, s.len);
+  c.uvarint(3, role);
+  PbWriter w(out, cap);
+  w.bytes(10, ch, c.len);
+  return w.len;
+}
+
+static size_t ptLoraMsg(uint8_t *out, size_t cap, uint32_t preset, bool ignoreMqtt = false) {
+  uint8_t lo[40], cf[50];
+  PbWriter l(lo, sizeof(lo));
+  l.uvarint(1, 1);
+  if (preset) l.uvarint(2, preset);
+  l.uvarint(7, 3);  // region
+  if (ignoreMqtt) l.uvarint(104, 1);
+  PbWriter c(cf, sizeof(cf));
+  c.bytes(6, lo, l.len);
+  PbWriter w(out, cap);
+  w.bytes(5, cf, c.len);
+  return w.len;
+}
+
+static size_t ptMqttMsg(uint8_t *out, size_t cap, bool enabled, bool proxy, const char *addr = "") {
+  uint8_t mq[80], mc[90];
+  PbWriter q(mq, sizeof(mq));
+  if (enabled) q.uvarint(1, 1);
+  if (addr[0]) q.bytes(2, (const uint8_t *)addr, strlen(addr));
+  q.bytes(3, (const uint8_t *)"user", 4);
+  if (proxy) q.uvarint(9, 1);
+  PbWriter m(mc, sizeof(mc));
+  m.bytes(1, mq, q.len);
+  PbWriter w(out, cap);
+  w.bytes(9, mc, m.len);
+  return w.len;
+}
+
+static void ptFeed(MtRadioCfg &c, const uint8_t *buf, size_t n) {
+  MtEvent ev;
+  CHECK(mtDecodeFromRadio(buf, n, ev));
+  c.onEvent(ev);
+}
+
+static const uint8_t KEY_CLUB[32] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+                                     17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32};
+static const uint8_t KEY_DEFAULT[1] = {1};
+
+// Radio A on LongFast (preset 0), B on LongTurbo (9): each has its default
+// primary channel and a private "Club" channel (A slot 1, B slot 2).
+static void ptRadios(MtRadioCfg &a, MtRadioCfg &b, bool sameKey = true) {
+  uint8_t buf[200];
+  a.clear();
+  b.clear();
+  ptFeed(a, buf, ptLoraMsg(buf, sizeof(buf), 0));
+  ptFeed(a, buf, ptMqttMsg(buf, sizeof(buf), false, false));
+  ptFeed(a, buf, ptChannelMsg(buf, sizeof(buf), 0, "", KEY_DEFAULT, 1, false, false, 1));
+  ptFeed(a, buf, ptChannelMsg(buf, sizeof(buf), 1, "Club", KEY_CLUB, 32));
+  ptFeed(b, buf, ptLoraMsg(buf, sizeof(buf), 9, true));
+  ptFeed(b, buf, ptMqttMsg(buf, sizeof(buf), false, false));
+  ptFeed(b, buf, ptChannelMsg(buf, sizeof(buf), 0, "", KEY_DEFAULT, 1, false, false, 1));
+  uint8_t other[32];
+  memcpy(other, KEY_CLUB, 32);
+  if (!sameKey) other[31] ^= 1;
+  ptFeed(b, buf, ptChannelMsg(buf, sizeof(buf), 2, "Club", other, 32));
+}
+
+static size_t ptEnvelope(uint8_t *out, size_t cap, uint32_t from, uint32_t id, const char *channel, uint32_t gateway,
+                         uint32_t to = MT_BROADCAST, bool viaMqtt = false, bool decoded = false) {
+  uint8_t pkt[80], payload[20];
+  memset(payload, 0x99, sizeof(payload));
+  PbWriter p(pkt, sizeof(pkt));
+  p.fixed32(1, from);
+  p.fixed32(2, to);
+  if (decoded) p.bytes(4, payload, 4);
+  else p.bytes(5, payload, sizeof(payload));
+  p.fixed32(6, id);
+  p.uvarint(9, 3);
+  if (viaMqtt) p.uvarint(14, 1);
+  char gw[12];
+  snprintf(gw, sizeof(gw), "!%08x", (unsigned)gateway);
+  PbWriter w(out, cap);
+  w.bytes(1, pkt, p.len);
+  w.bytes(2, (const uint8_t *)channel, strlen(channel));
+  w.bytes(3, (const uint8_t *)gw, strlen(gw));
+  return w.len;
+}
+
+static void testPassthroughPlan() {
+  CHECK(strcmp(mtPresetName(true, 0), "LongFast") == 0 && strcmp(mtPresetName(true, 7), "LongMod") == 0);
+  CHECK(strcmp(mtPresetName(true, 9), "LongTurbo") == 0 && strcmp(mtPresetName(false, 0), "Custom") == 0);
+  CHECK(mtPresetName(true, 2)[0] == 0 && mtPresetName(true, 200)[0] == 0);
+  MtRadioCfg a, b;
+  ptRadios(a, b);
+  char id[PT_ID_MAX + 1];
+  CHECK(a.channelId(0, id) && strcmp(id, "LongFast") == 0);
+  CHECK(b.channelId(0, id) && strcmp(id, "LongTurbo") == 0);
+  CHECK(!mtSameChannel(a, 0, b, 0, id));                       // different presets: different channels
+  CHECK(mtSameChannel(a, 1, b, 2, id) && strcmp(id, "Club") == 0);
+  CHECK(!a.channelId(5, id));                                  // slot not present
+
+  PairTable pairs = {};
+  pairs.add({0, 0, DIR_BOTH});  // {B slot, A slot}
+  pairs.add({2, 1, DIR_BOTH});
+  PtPlan plan;
+  ptMakePlan(pairs, a, b, false, plan);
+  CHECK(plan.active() && plan.nIds[0] == 1 && plan.nIds[1] == 1 && plan.allows(0, "Club") && plan.allows(1, "Club"));
+  CHECK(!plan.allows(0, "LongFast") && !plan.dms);
+  CHECK(plan.textSkip[0] == 0x02 && plan.textSkip[1] == 0x04);
+  CHECK(plan.uplink[0] == 0x02 && plan.downlink[0] == 0x02 && plan.uplink[1] == 0x04 && plan.downlink[1] == 0x04);
+  CHECK(plan.pairPasses(1, 2) && !plan.pairPasses(0, 0));
+
+  // One way only: A -> B.
+  PairTable oneWay = {};
+  oneWay.add({2, 1, DIR_MT_TO_MC});
+  ptMakePlan(oneWay, a, b, false, plan);
+  CHECK(plan.allows(0, "Club") && !plan.allows(1, "Club") && plan.uplink[0] == 0x02 && plan.downlink[1] == 0x04);
+  CHECK(plan.uplink[1] == 0 && plan.downlink[0] == 0);
+
+  // Direct messages need some uplink and downlink on both radios.
+  PairTable primaries = {};
+  primaries.add({0, 0, DIR_BOTH});
+  ptMakePlan(primaries, a, b, true, plan);
+  CHECK(plan.active() && plan.nIds[0] == 0 && plan.uplink[0] == 1 && plan.downlink[1] == 1);
+  ptMakePlan(primaries, a, b, false, plan);
+  CHECK(!plan.active());
+
+  // Same name, different key: not the same channel.
+  ptRadios(a, b, false);
+  ptMakePlan(pairs, a, b, false, plan);
+  CHECK(!plan.active());
+}
+
+static void testPassthroughSettings() {
+  MtRadioCfg a, b;
+  ptRadios(a, b);
+  PtChanges x = ptNeeded(a, 0x02, 0x02);
+  CHECK(!x.conflict && x.mqtt && !x.lora && x.channels == 0x02);
+  x = ptNeeded(b, 0x04, 0x04);
+  CHECK(!x.conflict && x.mqtt && x.lora && x.channels == 0x04);  // B ignored MQTT
+  CHECK(ptNeeded(a, 0x80, 0).conflict && strcmp(ptNeeded(a, 0x80, 0).conflict, "channel_unknown") == 0);
+
+  // The written settings, read back the way the radio would: last value wins,
+  // the user's other settings (username, region, key, name) stay.
+  uint8_t admin[400];
+  size_t n = ptAdminSetMqtt(admin, sizeof(admin), a);
+  CHECK(n > 0);
+  {
+    const uint8_t *p = admin, *end = admin + n; PbField f;
+    CHECK(pbNext(p, end, f) && f.num == 35);
+    uint8_t fr[400];
+    PbWriter w(fr, sizeof(fr));
+    w.bytes(9, f.data, f.len);  // as FromRadio.moduleConfig
+    MtRadioCfg c; c.clear();
+    ptFeed(c, fr, w.len);
+    CHECK(c.mqttEnabled && c.mqttProxy && c.mqttEncryption && !c.mqttJson && !c.mqttMap && c.mqttAddressOk);
+    bool sawUser = false;
+    const uint8_t *q = c.mqtt, *qend = c.mqtt + c.mqttLen; PbField g;
+    while (pbNext(q, qend, g)) if (g.num == 3 && g.len == 4 && !memcmp(g.data, "user", 4)) sawUser = true;
+    CHECK(sawUser);
+  }
+  n = ptAdminSetLora(admin, sizeof(admin), b);
+  CHECK(n > 0);
+  {
+    const uint8_t *p = admin, *end = admin + n; PbField f;
+    CHECK(pbNext(p, end, f) && f.num == 34);
+    uint8_t fr[200];
+    PbWriter w(fr, sizeof(fr));
+    w.bytes(5, f.data, f.len);  // as FromRadio.config
+    MtRadioCfg c; c.clear();
+    ptFeed(c, fr, w.len);
+    CHECK(c.haveLora && !c.ignoreMqtt && c.preset == 9 && c.usePreset);
+  }
+  n = ptAdminSetChannel(admin, sizeof(admin), b, 2, true, true);
+  CHECK(n > 0);
+  {
+    const uint8_t *p = admin, *end = admin + n; PbField f;
+    CHECK(pbNext(p, end, f) && f.num == 33);
+    uint8_t fr[200];
+    PbWriter w(fr, sizeof(fr));
+    w.bytes(10, f.data, f.len);  // as FromRadio.channel
+    MtRadioCfg c = b;
+    ptFeed(c, fr, w.len);
+    char id[PT_ID_MAX + 1];
+    CHECK(c.ch[2].uplink && c.ch[2].downlink && c.ch[2].role == 2 && c.channelId(2, id) && !strcmp(id, "Club"));
+    CHECK(c.ch[2].pskLen == 32 && !memcmp(c.ch[2].psk, KEY_CLUB, 32));
+  }
+  // A radio whose MQTT uses its own network is left alone.
+  uint8_t buf[200];
+  ptFeed(a, buf, ptMqttMsg(buf, sizeof(buf), true, false, "mqtt.example"));
+  CHECK(ptNeeded(a, 0x02, 0x02).conflict && !strcmp(ptNeeded(a, 0x02, 0x02).conflict, "mqtt_own_network"));
+  // Set up already: nothing to do.
+  ptFeed(b, buf, ptMqttMsg(buf, sizeof(buf), true, true, "127.0.0.1"));
+  ptFeed(b, buf, ptLoraMsg(buf, sizeof(buf), 9, false));
+  ptFeed(b, buf, ptChannelMsg(buf, sizeof(buf), 2, "Club", KEY_CLUB, 32, true, true));
+  // ptMqttMsg sets no encryption: still needs that one.
+  CHECK(ptNeeded(b, 0x04, 0x04).mqtt && !ptNeeded(b, 0x04, 0x04).lora && !ptNeeded(b, 0x04, 0x04).channels);
+
+  // add_contact carries the node, names and key.
+  uint8_t pk[32];
+  memset(pk, 7, 32);
+  n = ptAdminAddContact(admin, sizeof(admin), 0xABCD, "ANNA", "Anna", pk);
+  const uint8_t *p = admin, *end = admin + n; PbField f;
+  CHECK(pbNext(p, end, f) && f.num == 66);
+  bool num = false, user = false;
+  const uint8_t *q = f.data, *qend = f.data + f.len; PbField g;
+  while (pbNext(q, qend, g)) {
+    if (g.num == 1 && g.val == 0xABCD) num = true;
+    if (g.num == 2) {
+      MtEvent ev; memset(&ev, 0, sizeof(ev));
+      mtDecodeUser(g.data, g.len, ev);
+      user = ev.publicKeyLen == 32 && ev.shortNameLen == 4 && !memcmp(ev.shortName, "ANNA", 4);
+    }
+  }
+  CHECK(num && user);
+}
+
+static void testPassthroughRules() {
+  MtRadioCfg a, b;
+  ptRadios(a, b);
+  PairTable pairs = {};
+  pairs.add({0, 0, DIR_BOTH});
+  pairs.add({2, 1, DIR_BOTH});
+  PtPlan plan;
+  ptMakePlan(pairs, a, b, true, plan);
+  PtFilter flt;
+  flt.clear();
+  const uint32_t A = 0x1111, B = 0x2222;
+  PtContext fromA = {A, B, A, false, false}, fromB = {A, B, B, false, false};
+  uint8_t buf[200];
+  MtEnvelope e;
+  auto check = [&](size_t n, int side, const PtContext &ctx, uint32_t now) {
+    if (!mtParseEnvelope((const uint8_t *)"msh/2/e/x/!00001111", 19, buf, n, e)) return (PtVerdict)255;
+    return ptCheck(flt, plan, side, e, ctx, now, 600000, 2, 3);
+  };
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xABCD, 1, "Club", A), 0, fromA, 1000) == PT_PASS);
+  CHECK(e.from == 0xABCD && e.id == 1 && !strcmp(e.channelId, "Club") && !strcmp(e.gatewayId, "!00001111"));
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xABCD, 1, "Club", A), 0, fromA, 1100) == PT_DUPLICATE);
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xABCD, 1, "Club", B), 1, fromB, 1200) == PT_DUPLICATE);  // overlap
+  CHECK(check(ptEnvelope(buf, sizeof(buf), A, 2, "Club", A), 0, fromA, 1300) == PT_OWN);
+  CHECK(check(ptEnvelope(buf, sizeof(buf), B, 3, "Club", A), 0, fromA, 1300) == PT_OWN);
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xABCD, 4, "Club", A, MT_BROADCAST, true), 0, fromA, 1300) == PT_VIA_MQTT);
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xABCD, 5, "Club", 0x9999), 0, fromA, 1300) == PT_NOT_GATEWAY);
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xABCD, 6, "LongFast", A), 0, fromA, 1300) == PT_CHANNEL);
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xABCD, 7, "Club", A, MT_BROADCAST, false, true), 0, fromA, 1300) == 255);
+  // Not an encrypted-packet topic (map report): not parsed.
+  size_t n = ptEnvelope(buf, sizeof(buf), 0xABCD, 8, "Club", A);
+  CHECK(!mtParseEnvelope((const uint8_t *)"msh/2/map/", 10, buf, n, e));
+  // Malformed and truncated envelopes are refused.
+  for (size_t cut = 0; cut < n; cut++) {
+    MtEnvelope t;
+    if (mtParseEnvelope((const uint8_t *)"msh/2/e/", 8, buf, cut, t)) CHECK(t.encrypted);
+  }
+  // Per sender: 2 a minute (the first passed above).
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xABCD, 10, "Club", A), 0, fromA, 2000) == PT_PASS);
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xABCD, 11, "Club", A), 0, fromA, 2000) == PT_SENDER_LIMIT);
+  // Per direction: 3 a minute.
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xBEEF, 12, "Club", A), 0, fromA, 3000) == PT_PASS);
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xCAFE, 13, "Club", A), 0, fromA, 3000) == PT_LIMIT);
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xCAFE, 14, "Club", B), 1, fromB, 3000) == PT_PASS);  // other way
+  // A minute later the limits reset; the duplicate window does not.
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xCAFE, 13, "Club", A), 0, fromA, 70000) == PT_PASS);
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xABCD, 1, "Club", A), 0, fromA, 70000) == PT_DUPLICATE);
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xABCD, 1, "Club", A), 0, fromA, 700000) == PT_PASS);
+
+  // Direct messages: only towards a recipient heard over the air on the other mesh.
+  PtContext dm = fromA;
+  dm.recipientThere = true;
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xD001, 20, "PKI", A, 0x7777), 0, dm, 800000) == PT_PASS);
+  dm.recipientHere = true;
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xD002, 21, "PKI", A, 0x7777), 0, dm, 800000) == PT_NOT_RECIPIENT);
+  dm.recipientHere = dm.recipientThere = false;
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xD003, 22, "PKI", A, 0x7777), 0, dm, 800000) == PT_NOT_RECIPIENT);
+  dm.recipientThere = true;
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xD004, 23, "PKI", A, B), 0, dm, 800000) == PT_NOT_DM);
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xD005, 24, "PKI", A, MT_BROADCAST), 0, dm, 800000) == PT_NOT_DM);
+  ptMakePlan(pairs, a, b, false, plan);
+  CHECK(check(ptEnvelope(buf, sizeof(buf), 0xD006, 25, "PKI", A, 0x7777), 0, dm, 800000) == PT_NO_DMS);
+
+  // ToRadio{mqttClientProxyMessage} carries the radio's message unchanged.
+  uint8_t proxy[220], out[240];
+  PbWriter pw(proxy, sizeof(proxy));
+  pw.bytes(1, (const uint8_t *)"msh/2/e/Club/!00001111", 22);
+  pw.bytes(2, buf, n);
+  uint8_t fr[240];
+  PbWriter fw(fr, sizeof(fr));
+  fw.bytes(14, proxy, pw.len);
+  MtEvent ev;
+  CHECK(mtDecodeFromRadio(fr, fw.len, ev) && ev.kind == MT_MQTT_PROXY && ev.dataLen == n && ev.topicLen == 22);
+  size_t m = mtEncodeProxy(out, sizeof(out), ev.proxy, ev.proxyLen);
+  const uint8_t *p = out, *end = out + m; PbField f;
+  CHECK(pbNext(p, end, f) && f.num == 6 && f.len == pw.len && !memcmp(f.data, proxy, pw.len));
+}
+
+static void testPassthroughNodes() {
+  PtNodeTable t;
+  t.clear();
+  uint8_t user[100], ni[120], fr[140], pk[32];
+  memset(pk, 5, 32);
+  PbWriter u(user, sizeof(user));
+  u.bytes(2, (const uint8_t *)"Anna", 4);
+  u.bytes(3, (const uint8_t *)"ANNA", 4);
+  u.bytes(8, pk, 32);
+  PbWriter n(ni, sizeof(ni));
+  n.uvarint(1, 0xABCD);
+  n.bytes(2, user, u.len);
+  PbWriter w(fr, sizeof(fr));
+  w.bytes(4, ni, n.len);
+  MtEvent ev;
+  CHECK(mtDecodeFromRadio(fr, w.len, ev) && ev.kind == MT_NODE_INFO);
+  t.update(ev);
+  const PtNode *x = t.find(0xABCD);
+  CHECK(x && x->hasKey && !strcmp(x->shortName, "ANNA") && !strcmp(x->longName, "Anna") && t.local(0xABCD));
+  // Heard via MQTT only: not local.
+  PbWriter n2(ni, sizeof(ni));
+  n2.uvarint(1, 0x7777);
+  n2.bytes(2, user, u.len);
+  n2.uvarint(8, 1);
+  PbWriter w2(fr, sizeof(fr));
+  w2.bytes(4, ni, n2.len);
+  CHECK(mtDecodeFromRadio(fr, w2.len, ev));
+  t.update(ev);
+  CHECK(t.find(0x7777) && !t.local(0x7777));
+  // Added by us: known (with key), but not local.
+  PtNodeTable other;
+  other.clear();
+  other.markAdded(*x);
+  CHECK(other.find(0xABCD)->hasKey && !other.local(0xABCD));
+  // A NODEINFO_APP packet is a node announcing itself.
+  uint8_t data[120], pkt[140];
+  PbWriter d(data, sizeof(data));
+  d.uvarint(1, MT_PORT_NODEINFO);
+  d.bytes(2, user, u.len);
+  PbWriter pp(pkt, sizeof(pkt));
+  pp.fixed32(1, 0x5555);
+  pp.fixed32(2, MT_BROADCAST);
+  pp.bytes(4, data, d.len);
+  PbWriter w3(fr, sizeof(fr));
+  w3.bytes(2, pkt, pp.len);
+  CHECK(mtDecodeFromRadio(fr, w3.len, ev) && ev.kind == MT_USER && ev.num == 0x5555);
+  t.update(ev);
+  CHECK(t.local(0x5555));
+  // The table stays bounded.
+  for (uint32_t i = 1; i < 500; i++) { ev.num = 0x10000 + i; t.update(ev); }
+  CHECK(t.find(0x10000 + 499) && !t.find(0xABCD));
+}
+
+static void testPassthroughSettingsField() {
+  Settings s;
+  const char *why;
+  const ChannelPair pairs[] = {{0, 0, DIR_BOTH}};
+  CHECK(settingsFromDefaults(s, "", -1, "", -1, pairs, 1, 482913, &why, MODE_MT_MT, PT_ALL));
+  CHECK(s.passthrough == PT_ALL && settingsValid(s));
+  Settings off;
+  CHECK(settingsFromDefaults(off, "", -1, "", -1, pairs, 1, 482913, &why, MODE_MT_MT));
+  CHECK(off.passthrough == PT_OFF && off.compiledHash != s.compiledHash);
+  CHECK(!settingsFromDefaults(off, "", -1, "", -1, pairs, 1, 482913, &why, MODE_MT_MT, 7));
+  s.passthrough = 3;
+  CHECK(!settingsValid(s));
+  Passthrough p;
+  CHECK(parsePassthrough("channels", p) && p == PT_CHANNELS && parsePassthrough("on", p) && p == PT_ALL);
+  CHECK(!parsePassthrough("yes", p) && !strcmp(passthroughName(PT_OFF), "off"));
+}
+
 int main() {
   testOta();
   testRecovery();
@@ -568,6 +942,11 @@ int main() {
   testSettings();
   testSettingsModes();
   testPasskeys();
+  testPassthroughPlan();
+  testPassthroughSettings();
+  testPassthroughRules();
+  testPassthroughNodes();
+  testPassthroughSettingsField();
   if (failures) {
     std::printf("%d check(s) failed\n", failures);
     return 1;
