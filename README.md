@@ -149,9 +149,10 @@ stops loops: the bridge never relays a message that already carries a tag, so it
 LongFast and LongTurbo) never hear each other. In *Meshtastic-to-Meshtastic* mode the bridge
 uses two Meshtastic radios, A and B, with the same rules; relayed text carries `[MTA]` or
 `[MTB]`. Works on the Pi/Linux bridge, the bridge board (ESP32 / nRF52840) and the phone app,
-not on the wired ESP32 sketch (D). On the Pi/Linux bridge, `passthrough = true` also lets
-encrypted channels and direct messages cross unchanged, for people who share the channel key
-(or each other's node) on both meshes. Guide:
+not on the wired ESP32 sketch (D). Any preset can be bridged to any other, and you choose which
+channel pairs cross. Optional **encrypted passthrough** (all three bridges) also lets encrypted
+channels and direct messages cross unchanged, for people who share the channel key (or each
+other's node) on both meshes. Guide:
 [docs/meshtastic-to-meshtastic.md](docs/meshtastic-to-meshtastic.md).
 
 ---

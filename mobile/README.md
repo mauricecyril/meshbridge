@@ -9,6 +9,11 @@ It can also bridge **two Meshtastic meshes** that can't hear each other, for
 example one on the LongFast preset and one on LongTurbo: pick
 **Meshtastic ⇄ Meshtastic** under *What to bridge* and choose two Meshtastic
 radios, A and B. The same choice is step 3 of the bridge board's guided setup.
+Any preset can be bridged to any other; *Channel pairs* sets which channels
+cross. The *Encrypted passthrough* card (Off / Channels / Channels + DMs) lets
+a channel that has the same name and key on both radios cross as the original
+encrypted messages, and direct messages too; the same card controls a bridge
+board.
 See [docs/meshtastic-to-meshtastic.md](../docs/meshtastic-to-meshtastic.md).
 
 > **AI-assisted project.** This app was written with the help of an AI

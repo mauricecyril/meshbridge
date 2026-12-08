@@ -146,9 +146,17 @@ bridges (e.g. MeshCore → LongFast → LongTurbo) carries a message one hop onl
 In this mode a text packet that arrived **via MQTT** (`via_mqtt` set) is not relayed as text:
 it was put on the mesh by an MQTT gateway or by a bridge's encrypted passthrough (section 10).
 
-## 10. Encrypted passthrough (Meshtastic ⇄ Meshtastic, Python only)
+## 10. Encrypted passthrough (Meshtastic ⇄ Meshtastic)
 
-`[bridge] passthrough = true`. Instead of re-sending text, the bridge moves the original
+Same rules on every bridge that can run Meshtastic ⇄ Meshtastic:
+
+| Bridge | Setting | Code |
+|---|---|---|
+| Pi / Linux / Docker | `[bridge] passthrough = true`, `passthrough_dms`, `passthrough_limit_per_min` | `bridge/meshbridge.py` |
+| Bridge board (ESP32 / nRF52840) | `passthrough off\|channels\|all`, `PASSTHROUGH` in `config.h` | `esp32/meshbridge_ble/bridge_logic.h` (rules), `bridge.cpp` (setup) |
+| Phone app (bridging, and remote control of the board) | *Encrypted passthrough* card | `mobile/lib/src/core/passthrough.dart`, `bridge_controller.dart` |
+
+The wired ESP32 sketch is MeshCore ⇄ Meshtastic only and has no passthrough. Instead of re-sending text, the bridge moves the original
 encrypted packets between the radios through their MQTT client proxy (`ServiceEnvelope` in
 `FromRadio.mqttClientProxyMessage` from one radio, the same bytes in
 `ToRadio.mqttClientProxyMessage` to the other). Rules, in order:
