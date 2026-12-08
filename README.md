@@ -2,6 +2,9 @@
 
 **Two-way text bridge between a [MeshCore](https://github.com/meshcore-dev/MeshCore) mesh and a [Meshtastic](https://meshtastic.org) mesh.**
 
+**Web flasher:** [mauricecyril.github.io/meshbridge](https://mauricecyril.github.io/meshbridge/) puts the bridge firmware on
+an ESP32 board from Chrome or Edge on a computer, with no install.
+
 Someone types on MeshCore, and people on Meshtastic see it, and the other way round:
 
 ```
@@ -32,7 +35,7 @@ LongFast mesh and a LongTurbo mesh, with two Meshtastic radios. See
 > 1. Flash your two radios with stock Meshtastic and MeshCore (*Companion – BLE*) firmware
 >    ([section 4](#4-flash-the-two-radios)).
 > 2. Get a small ESP32 board (an M5Stack AtomS3 Lite is a good pick) and put the bridge on it:
->    open the **web flasher** in Chrome or Edge, click your board, click **Install**, and write
+>    open the **[web flasher](https://mauricecyril.github.io/meshbridge/)** in Chrome or Edge, click your board, click **Install**, and write
 >    down the six-digit passkey it shows. On Android the phone app can do this too, over a
 >    USB-OTG cable (**Make a new bridge board**).
 > 3. In the phone app, open **Bridge board → Guided setup** and follow the steps. (For two
@@ -53,6 +56,7 @@ unsupported proof of concept, not tested on real radios.
 | What | Where | For |
 |---|---|---|
 | Bridge firmware for every supported board, `firmware.json`, `SHA256SUMS` | [firmware-test-build release](https://github.com/mauricecyril/meshbridge/releases/tag/firmware-test-build) | First install and updates (the phone app reads this release by itself) |
+| Web flasher | [mauricecyril.github.io/meshbridge](https://mauricecyril.github.io/meshbridge/) | First install of an ESP32 from Chrome or Edge on a computer |
 | Web flasher (offline copy) | `meshbridge-web-flasher.zip` on the same release | First install of an ESP32 from Chrome or Edge on a computer; unzip, run `python3 -m http.server 8000` in it, open `http://localhost:8000` |
 | nRF52840 bridge | `meshbridge_ble-nrf52840-s140v6.uf2` / `…-s140v7.uf2` on the same release | First install by copying to the board's USB drive ([which file](docs/nrf52840.md)) |
 | Android app | `meshbridge-mobile.apk` on the [android-test-build release](https://github.com/mauricecyril/meshbridge/releases/tag/android-test-build) | Install on the phone ("allow unknown apps") |
@@ -60,7 +64,7 @@ unsupported proof of concept, not tested on real radios.
 | Raspberry Pi image | build it yourself ([section 5A](#5a-raspberry-pi-image)) | |
 
 Check a download with `sha256sum -c SHA256SUMS`. If this repository has GitHub Pages turned
-on, the web flasher is also hosted at `https://<owner>.github.io/<repository>/`.
+on, the web flasher is also hosted at `https://<owner>.github.io/<repository>/` (for this repository: https://mauricecyril.github.io/meshbridge/).
 
 ## Contents
 
