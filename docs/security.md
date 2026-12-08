@@ -12,7 +12,8 @@ The host itself should expose as little as possible.
 |---|---|
 | Terminal-escape / log injection, bidi spoofing | C0 and C1 control characters (incl. the 8-bit escape CSI), Unicode bidi overrides and isolates, zero-width and other invisible characters are removed from names and text before logging or relaying, identically in the Python bridge, the phone app and the ESP32 code. The ESP32 code decodes UTF-8 strictly, so invalid bytes left around a removed character can't join into a new one |
 | Oversized messages | text split at `max_bytes_*` (max 9 parts), names cut to 20 chars, input lines capped |
-| Flooding the other mesh | per-sender limit (6/min), queue limit (50, extra dropped), fixed gap between transmissions |
+| Flooding the other mesh | per-sender limit (6/min by default, adjustable 0-60 on every bridge; 0 = off is warned about), queue limit (50, extra dropped; bridge board 8), gap between transmissions (at least 1 s, no setting can remove it) |
+| A setting that weakens a protection | every bridge enforces the same ranges ([relay-rules §7](relay-rules.md#7-configuration-limits)); Python treats a negative number as a typo and uses the default; risky but allowed values are warned about. The bridge board's security settings (passkey window, OTA timers, control switches) can't be changed over Bluetooth |
 | Relay loops / ping-pong between bridges | tags `[MC]`/`[MT]` on every part of a split message, own-node filter, 10-minute duplicate cache (same sender + same text) |
 | Stale message bursts after downtime | messages the MeshCore radio queued while the bridge was offline are skipped at startup (`relay_backlog = false`) |
 | Impersonation | relayed messages always carry a tag and the original sender name, so a relay can't pass for a local user |

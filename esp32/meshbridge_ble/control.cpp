@@ -381,8 +381,76 @@ static void forgetBond(const char *addr) {
   NimBLEDevice::deleteBond(NimBLEAddress(std::string(addr), BLE_ADDR_RANDOM));
 }
 
+// "setting <name> <value> min=.. max=.. rec=.. off=0|1" for a number,
+// "setting <name> <tag> rec=<tag> tag=1" for a tag.
+static void settingLine(uint8_t to, TunableId id) {
+  const TunableInfo &t = TUNABLES[id];
+  out(to, "setting %s %u min=%u max=%u rec=%u off=%d", t.key, (unsigned)relayValue(id), (unsigned)t.lo, (unsigned)t.hi,
+      (unsigned)t.rec, t.zeroOff ? 1 : 0);
+}
+static void tagLine(uint8_t to, TagId id) {
+  out(to, "setting %s %s rec=%s tag=1", TAG_KEYS[id], relayTag(id), TAG_DEFAULTS[id]);
+}
+static void sendSettings(uint8_t to) {
+  for (uint8_t i = 0; i < TUN_COUNT; i++) settingLine(to, (TunableId)i);
+  for (uint8_t i = 0; i < TAG_COUNT; i++) tagLine(to, (TagId)i);
+  out(to, "setting-end %u", (unsigned)(TUN_COUNT + TAG_COUNT));
+}
+
+// "set", "set <name> <value|default|config>", "set defaults".
+static void setCommand(int argc, char **argv, uint8_t replyTo) {
+  if (argc < 2) { sendSettings(replyTo); out(replyTo, "ok set"); return; }
+  if (!strcmp(argv[1], "defaults")) {  // every relay setting and tag back to the recommended value
+    for (uint8_t i = 0; i < TUN_COUNT; i++) g_settings.tun[i] = TUNABLES[i].rec;
+    for (uint8_t i = 0; i < TAG_COUNT; i++) strlcpyTag(g_settings.tags[i], TAG_DEFAULTS[i]);
+    saveSettings();
+    relaySettingsChanged();
+    out(replyTo, "ok set defaults");
+    sendSettings(TO_ALL);
+    return;
+  }
+  if (argc < 3) { out(replyTo, "err set usage: set | set <name> <value|default|config> | set defaults"); return; }
+  Settings cfg;
+  relaySettingDefaults(cfg);
+  const char *word = argv[2];
+  TunableId id;
+  TagId tg;
+  if (parseTunableKey(argv[1], id)) {
+    const TunableInfo &t = TUNABLES[id];
+    uint32_t v;
+    if (!strcmp(word, "default")) v = t.rec;
+    else if (!strcmp(word, "config")) v = cfg.tun[id];
+    else if (t.zeroOff && !strcmp(word, "off")) v = 0;
+    else if (!parseSmall(word, 65535, v) || !tunableAllowed(id, v)) {
+      out(replyTo, "err set %s must be %u-%u%s", t.key, (unsigned)t.lo, (unsigned)t.hi, t.zeroOff ? " (or 0 = off)" : "");
+      return;
+    }
+    g_settings.tun[id] = (uint16_t)v;
+    saveSettings();
+    relaySettingsChanged();
+    out(replyTo, "ok set %s %u", t.key, (unsigned)v);
+    if (const char *w = tunableWarning(id, v)) out(replyTo, "log warning: %s %u: %s", t.key, (unsigned)v, w);
+    settingLine(TO_ALL, id);
+  } else if (parseTagKey(argv[1], tg)) {
+    const char *v = !strcmp(word, "default") ? TAG_DEFAULTS[tg] : !strcmp(word, "config") ? cfg.tags[tg] : word;
+    if (!tagValid(v)) { out(replyTo, "err set %s must be 2-8 printable characters without spaces", TAG_KEYS[tg]); return; }
+    const TagId other = (TagId)(tg ^ 1);  // MC <-> MT, MTA <-> MTB
+    if (!strcmp(v, relayTag(other))) {
+      out(replyTo, "err set %s must differ from %s (%s)", TAG_KEYS[tg], TAG_KEYS[other], relayTag(other));
+      return;
+    }
+    strlcpyTag(g_settings.tags[tg], v);
+    saveSettings();
+    out(replyTo, "ok set %s %s", TAG_KEYS[tg], relayTag(tg));
+    if (strcmp(v, TAG_DEFAULTS[tg]) != 0) out(replyTo, "log warning: %s %s: %s", TAG_KEYS[tg], v, TAG_WARNING);
+    tagLine(TO_ALL, tg);
+  } else {
+    out(replyTo, "err set unknown setting %s (type set for the list)", argv[1]);
+  }
+}
+
 static void sendStatus(uint8_t to) {
-  out(to, "hello meshbridge-ble proto=%d fw=%s hw=%s board=%s ota=%s signed=%d mode=%s pt=%s", CONTROL_PROTOCOL,
+  out(to, "hello meshbridge-ble proto=%d fw=%s hw=%s board=%s ota=%s signed=%d mode=%s pt=%s set=1", CONTROL_PROTOCOL,
       FW_VERSION, hwChipName(), otaBoard(), otaMode(), otaSigned() ? 1 : 0, modeName(radiosMode()),
       passthroughName(g_settings.passthrough));
   radioStatusLine(RADIO_MT, to);
@@ -393,6 +461,7 @@ static void sendStatus(uint8_t to) {
   }
   out(to, "chan-end %u", g_settings.pairs.n);
   passthroughStatusLine(to);
+  sendSettings(to);
   out(to, "stats tomt=%u tomc=%u dropped=%u heap=%u up=%u pairing=%d boot=%s", (unsigned)g_stats.toMt,
       (unsigned)g_stats.toMc, (unsigned)g_stats.dropped, (unsigned)hwFreeHeap(), (unsigned)(millis() / 1000),
       pairingOpen() ? 1 : 0, g_bootReason);
@@ -420,6 +489,9 @@ static void printHelp(uint8_t to) {
       "test                           send a test message into both meshes (first channel pair)",
       "pairing                        let a new phone pair (window opens)",
       "passkey [123456]               show (console only) or change the phone passkey",
+      "set                            list the relay settings (value, range, recommended)",
+      "set <name> <value>             change one, e.g. set sender_limit 10 (see docs/esp32-ble.md)",
+      "set <name> default|config      back to the recommended / the config.h value; set defaults = all",
       "ota [status|confirm|abort|key|allow] firmware updates (sent from the phone app; allow = I am at the board)",
       "factory-reset                  back to config.h, forget all pairings",
       "reboot",
@@ -467,6 +539,8 @@ void handleCommand(char *line, uint8_t replyTo) {
     passthroughReplan();
     out(replyTo, "ok passthrough %s%s", passthroughName(p),
         p != PT_OFF && g_settings.mode != MODE_MT_MT ? " (used in mt-mt mode only)" : "");
+  } else if (!strcmp(cmd, "set")) {
+    setCommand(argc, argv, replyTo);
   } else if (!strcmp(cmd, "status")) {
     sendStatus(replyTo);
   } else if (!strcmp(cmd, "scan")) {
@@ -545,11 +619,11 @@ void handleCommand(char *line, uint8_t replyTo) {
     const ChannelPair &p = g_settings.pairs.p[0];
     char text[80];
     const bool mtmt = radiosMode() == MODE_MT_MT;
-    formatRelay(text, sizeof(text), mtmt ? TAG_FROM_MTB : TAG_FROM_MC, "meshbridge", "test message from the bridge",
-                MAX_BYTES_MT);
+    formatRelay(text, sizeof(text), relayTag(mtmt ? TAG_MTB : TAG_MC), "meshbridge", "test message from the bridge",
+                relayValue(TUN_BYTES_MT));
     bool mt = radioSend(RADIO_MT, p.mt, text);
-    formatRelay(text, sizeof(text), mtmt ? TAG_FROM_MTA : TAG_FROM_MT, "meshbridge", "test message from the bridge",
-                mtmt ? MAX_BYTES_MT : MAX_BYTES_MC);
+    formatRelay(text, sizeof(text), relayTag(mtmt ? TAG_MTA : TAG_MT), "meshbridge", "test message from the bridge",
+                mtmt ? relayValue(TUN_BYTES_MT) : relayValue(TUN_BYTES_MC));
     bool mc = radioSend(RADIO_MC, p.mc, text);
     out(replyTo, "ok test mt=%s mtch=%u mc=%s mcch=%u", mt ? "sent" : "not_ready", p.mt, mc ? "sent" : "not_ready", p.mc);
   } else if (!strcmp(cmd, "reconnect")) {

@@ -78,13 +78,18 @@ static const size_t MAX_BYTES_MT = 200;  // Meshtastic text budget
 static const size_t MAX_NAME_BYTES = 20; // sender names are cut to this
 static const uint32_t GAP_MC_MS  = 3000; // minimum time between MeshCore transmissions
 static const uint32_t GAP_MT_MS  = 2000; // minimum time between Meshtastic transmissions
-static const uint32_t DEDUPE_MS  = 10UL * 60 * 1000; // same text relayed once per 10 min
+static const uint32_t DEDUPE_MS  = 10UL * 60 * 1000; // same text relayed once per 10 min (0 = off)
+// Per-sender flood limit: messages a minute relayed from one sender, 1-60,
+// or 0 for no limit. Recommended 6. Above about 20 one person (or a stuck
+// node) can take most of the other mesh's airtime; 0 removes the limit.
+static const uint8_t SENDER_LIMIT_PER_MIN = 6;
 static const uint32_t WDT_SECONDS = 30;  // hardware watchdog: reboot if loop() stalls
 static const uint32_t FRAME_GAP_MS = 500; // a frame that stops arriving for this long is dropped
 
 HardwareSerial &MT = Serial1;
 HardwareSerial &MC = Serial2;
 
+static_assert(SENDER_LIMIT_PER_MIN <= 60, "SENDER_LIMIT_PER_MIN must be 0-60");
 static_assert(Outbox::SLOT_BYTES > MAX_BYTES_MT && Outbox::SLOT_BYTES > MAX_BYTES_MC, "Outbox slots too small");
 
 // ----------------------------------------------------------------------------
@@ -92,17 +97,24 @@ static_assert(Outbox::SLOT_BYTES > MAX_BYTES_MT && Outbox::SLOT_BYTES > MAX_BYTE
 // ----------------------------------------------------------------------------
 static PairTable pairs;
 static Deduper dedupe;
+static SenderLimiter senders;
 static Outbox toMC, toMT;
 
-// Returns true if the message should be relayed (and remembers it).
+// Returns true if the message should be relayed (and remembers it). A
+// message dropped by the per-sender limit is not remembered, so it can be
+// sent again once the minute is over (same order as docs/relay-rules.md).
 static bool accept(const char *side, const char *senderKey, const char *body) {
   if (!body[0]) return false;
   if (hasRelayTag(body, TAG_FROM_MC, TAG_FROM_MT)) return false;  // a relay, not a person
-  uint32_t h = fnvAdd(FNV_START, side, strlen(side));
-  h = fnvAdd(h, senderKey, strlen(senderKey));
-  h = fnvAdd(h, "|", 1);
+  uint32_t k = fnvAdd(FNV_START, side, strlen(side));
+  k = fnvAdd(k, senderKey, strlen(senderKey));
+  uint32_t h = fnvAdd(k, "|", 1);
   h = fnvAdd(h, body, strlen(body));
-  return !dedupe.seen(h, millis(), DEDUPE_MS);
+  const uint32_t now = millis();
+  if (dedupe.contains(h, now, DEDUPE_MS)) return false;
+  if (!senders.allows(k, now, SENDER_LIMIT_PER_MIN)) return false;
+  dedupe.remember(h, now);
+  return true;
 }
 
 // ----------------------------------------------------------------------------
@@ -393,6 +405,7 @@ void setup() {
   for (const auto &p : CHANNEL_PAIRS)
     if (!pairs.add(p)) Serial.println("CHANNEL_PAIRS: bad or too many pairs; extra ignored");
   dedupe.clear();
+  senders.clear();
   toMC.clear();
   toMT.clear();
   mcHello();

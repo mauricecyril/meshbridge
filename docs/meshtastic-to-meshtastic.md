@@ -207,7 +207,7 @@ Both sides speak Meshtastic, so the bridge is careful not to copy its own output
 | Packets from **either** of the bridge's radios are ignored, on both sides | radio B's relays heard by radio A (or repeated into A's mesh by a node that hears both) |
 | Text with any bridge tag (`[MTA]`, `[MTB]`, `[MC]`, `[MT]`) is never relayed | another bridge's relays, and chains of bridges |
 | The same sender + same text is relayed once per 10 minutes, **across both radios** | where the meshes overlap (a node heard by both radios), a message is relayed once and not copied back |
-| Per-sender limit (6 a minute), a pause between transmissions on each radio (2 s), long text split into at most 9 parts | floods and airtime |
+| Per-sender limit (6 a minute, [adjustable](../README.md#8-all-settings)), a pause between transmissions on each radio (2 s), long text split into at most 9 parts | floods and airtime |
 | Direct messages are never relayed as text or logged (with [passthrough](#8-encrypted-passthrough-channels-and-direct-messages) they can cross still encrypted) | privacy |
 | Pi/Linux: refuses to start if both radios are on the same preset, slot and primary channel | bridging a mesh to itself |
 
@@ -348,7 +348,7 @@ Nothing goes to the internet.
 | A packet (sender + packet id) crosses once, in either direction, for at least 10 minutes | where the meshes overlap, the same packet reaches both radios |
 | The text relay ignores packets that came via MQTT, and skips pairs that pass through encrypted | no message arrives twice (once encrypted, once as tagged text) |
 | A direct message crosses only if its recipient was heard over the air on the **other** mesh and not on this one, and is not one of the bridge radios | DMs go only where they are needed |
-| 6 packets a minute per sender, 20 a minute each way (Pi: `passthrough_limit_per_min`), 2 s between transmissions | airtime: positions and telemetry cross too |
+| 6 packets a minute per sender, 20 a minute each way (Pi: `sender_limit_per_min`, `passthrough_limit_per_min`; board: `set sender_limit`, `set pt_limit`; app: Settings), 2 s between transmissions | airtime: positions and telemetry cross too |
 | The hop limit is kept as it was heard | no extra hops on the other mesh |
 | Radio settings are written **once** per time you turn it on. If they don't stick, passthrough stops with an error instead of trying again | no restart loop, no lock-out: Bluetooth, PIN and channels are never touched |
 

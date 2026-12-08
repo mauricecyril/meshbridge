@@ -67,7 +67,7 @@ Key pieces:
 | `DEFAULTS`, `load_config`, `validate_bridge` | settings, merging, clamping (see relay-rules §7) |
 | `clean`, `split_utf8`, `_pack` | sanitising and splitting (relay-rules §3, §5) |
 | `Deduper` | TTL cache, max 2000 keys, oldest evicted |
-| `RateLimiter` | one-minute window per sender, max 1000 senders |
+| `RateLimiter` | per-sender flood limit (`sender_limit_per_min`): sliding one-minute window per sender, max 1000 senders |
 | `Bridge.detect_ports` | finds the MeshCore radio by asking each `/dev/ttyUSB*`/`ttyACM*`; the other one is Meshtastic |
 | `Bridge.on_mc_channel`, `Bridge.on_mt_text` | entry points for each mesh |
 | `Bridge.should_drop` | drop rules (relay-rules §2) |

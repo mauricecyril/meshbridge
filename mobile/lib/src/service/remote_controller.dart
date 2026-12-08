@@ -51,6 +51,13 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
   /// True if the bridge's firmware has encrypted passthrough.
   bool get supportsPassthrough => hello?.passthrough != null;
 
+  /// Relay settings as the bridge last reported them, by name, in its order.
+  Map<String, RemoteSetting> settings = const {};
+  final Map<String, RemoteSetting> _incomingSettings = {};
+
+  /// True if the bridge's firmware has the "set" command.
+  bool get supportsSettings => hello?.hasSettings ?? false;
+
   bool pairCrossesEncrypted(ChannelPair p) => encryptedPairs.contains('${p.meshcore}/${p.meshtastic}');
 
   /// Radios found by the last scan, by address. Bounded.
@@ -278,6 +285,27 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
     return ok;
   }
 
+  /// Changes one relay setting on the bridge. The bridge checks the value
+  /// again, answers with the new "setting" line (or an error), and saves it.
+  Future<bool> setSetting(String key, String value) async {
+    if (!supportsSettings) return false;
+    final Uint8List line;
+    try {
+      line = RemoteCommand.setSetting(key, value);
+    } on ArgumentError {
+      lastError = 'Not a valid value: $value';
+      notifyListeners();
+      return false;
+    }
+    return _send(line);
+  }
+
+  /// One relay setting back to its recommended value.
+  Future<bool> resetSetting(String key) async => supportsSettings && await _send(RemoteCommand.resetSetting(key));
+
+  /// Every relay setting and tag back to the recommended values.
+  Future<bool> resetAllSettings() async => supportsSettings && await _send(RemoteCommand.resetAllSettings());
+
   /// Switches the bridge to [m]. The bridge restarts (the app reconnects by
   /// itself) with the second radio forgotten and channel pairs reset.
   Future<bool> setMode(BridgeMode m) async {
@@ -359,6 +387,22 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
         if (passthrough?.state != line.state) _log('Encrypted passthrough: ${line.stateText}');
         passthrough = line;
         encryptedPairs.clear();
+      case RemoteSetting():
+        if (_incomingSettings.length < 64 || _incomingSettings.containsKey(line.key)) {
+          _incomingSettings[line.key] = line;
+        }
+        // A single changed setting (after "set <name> <value>") updates the
+        // list straight away; a full list replaces it at "setting-end".
+        if (settings.containsKey(line.key)) {
+          final old = settings[line.key];
+          settings = Map.unmodifiable({...settings, line.key: line});
+          if (old != null && (old.number != line.number || old.tag != line.tag)) {
+            _log('Relay setting ${line.key} is now ${line.tag ?? line.number}');
+          }
+        }
+      case RemoteSettingEnd():
+        if (_incomingSettings.isNotEmpty) settings = Map.unmodifiable(Map.of(_incomingSettings));
+        _incomingSettings.clear();
       case RemotePtChan():
         if (encryptedPairs.length < 64 && line.encrypted) encryptedPairs.add('${line.meshcore}/${line.meshtastic}');
       case RemoteFoundLine(found: final f):

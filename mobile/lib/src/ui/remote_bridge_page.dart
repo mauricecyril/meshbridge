@@ -8,12 +8,14 @@ import '../ble/radio_link.dart';
 import '../core/bridge_core.dart';
 import '../core/passthrough.dart';
 import '../core/remote_proto.dart';
+import '../core/setting_specs.dart';
 import '../service/remote_controller.dart';
 import 'channel_pair_dialog.dart';
 import 'firmware_update_page.dart';
 import 'device_picker_page.dart';
 import 'remote_setup_wizard.dart';
 import 'remote_widgets.dart';
+import 'setting_widgets.dart';
 import '../service/settings_store.dart';
 
 class RemoteBridgePage extends StatefulWidget {
@@ -141,6 +143,7 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
                 for (final r in RemoteRadioId.values) _radioCard(context, c.radios[r]!),
                 _pairsCard(context),
                 if (c.mode.twoMeshtastic) _passthroughCard(context),
+                _relaySettingsCard(context),
                 _statsCard(context),
                 _firmwareCard(context),
                 Wrap(
@@ -468,6 +471,181 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
     );
   }
 
+  /// The board's relay settings (per-sender limit, send pauses, tags...):
+  /// each shows its value, and a warning if it is allowed but risky. Tap to
+  /// change; the board checks the value again before it keeps it.
+  Widget _relaySettingsCard(BuildContext context) {
+    final small = Theme.of(context).textTheme.bodySmall;
+    if (!c.supportsSettings) {
+      return const Card(
+        child: ListTile(
+          leading: Icon(Icons.tune),
+          title: Text('Relay settings'),
+          subtitle: Text(
+            'Update the bridge firmware to change the per-sender limit, send pauses, tags and other '
+            'relay settings from here.',
+          ),
+        ),
+      );
+    }
+    final twoMt = c.mode.twoMeshtastic;
+    // Settings that do nothing in the current mode are not shown.
+    final unused = twoMt
+        ? const {'gap_mc', 'bytes_mc', 'tag_from_mc', 'tag_from_mt'}
+        : const {'pt_limit', 'tag_from_mta', 'tag_from_mtb'};
+    final tiles = <Widget>[];
+    for (final line in c.settings.values) {
+      if (unused.contains(line.key)) continue;
+      tiles.add(line.isTag ? _tagTile(context, line) : _numberTile(context, line));
+    }
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('Relay settings', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              'Saved on the board and used straight away. The recommended values suit most meshes; '
+              'values outside the allowed range are refused, and risky ones show a warning. Tap to change.',
+              style: small,
+            ),
+            if (tiles.isEmpty)
+              const Padding(padding: EdgeInsets.all(8), child: Text('Reading the settings…'))
+            else
+              ...tiles,
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                icon: const Icon(Icons.settings_backup_restore),
+                label: const Text('All back to recommended'),
+                onPressed: () => _confirmResetAll(context),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The app's description of a board setting, with the range the board
+  /// reported (never wider than the app's own).
+  NumberSetting _specFor(RemoteSetting line) {
+    final known = SettingSpecs.number(line.key);
+    final rec = int.tryParse(line.recommended);
+    if (known != null) {
+      return known.withRange(
+        min: line.zeroOff ? (line.min == 0 ? 1 : line.min) : line.min,
+        max: line.max,
+        recommended: rec,
+        zeroOff: line.zeroOff,
+      );
+    }
+    // A setting newer than this app: show it with the board's own range.
+    return NumberSetting(
+      key: line.key,
+      label: line.key,
+      help: 'A setting of newer firmware; see docs/esp32-ble.md.',
+      min: line.min == 0 && line.zeroOff ? 1 : line.min,
+      max: line.max,
+      recommended: rec ?? line.min,
+      zeroOff: line.zeroOff,
+    );
+  }
+
+  Widget _numberTile(BuildContext context, RemoteSetting line) {
+    final spec = _specFor(line);
+    final v = line.number!;
+    final warning = spec.allows(v) ? spec.warning(v) : null;
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(spec.label),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${spec.format(v)}${v == spec.recommended ? ' (recommended)' : ' · recommended ${spec.format(spec.recommended)}'}',
+          ),
+          if (warning != null) SettingWarning(warning),
+        ],
+      ),
+      trailing: warning != null ? Icon(Icons.warning_amber, color: Colors.orange.shade800) : const Icon(Icons.edit),
+      onTap: () => _editNumber(context, line.key, spec, v),
+    );
+  }
+
+  Widget _tagTile(BuildContext context, RemoteSetting line) {
+    final spec = SettingSpecs.tag(line.key) ?? TagSetting(line.key, line.key, line.recommended);
+    final warning = spec.warningFor(line.tag!);
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(spec.label),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            line.tag == spec.recommended
+                ? '${line.tag} (recommended)'
+                : '${line.tag} · recommended ${spec.recommended}',
+          ),
+          if (warning != null) SettingWarning(warning),
+        ],
+      ),
+      trailing: warning != null ? Icon(Icons.warning_amber, color: Colors.orange.shade800) : const Icon(Icons.edit),
+      onTap: () => _editTag(context, line.key, spec, line.tag!),
+    );
+  }
+
+  Future<void> _editNumber(BuildContext context, String key, NumberSetting spec, int value) async {
+    final result = await showDialog<String>(
+      context: context,
+      builder: (_) => _SettingDialog.number(spec: spec, initial: '$value'),
+    );
+    if (result == null) return;
+    if (result == _SettingDialog.recommended) {
+      await c.resetSetting(key);
+    } else {
+      await c.setSetting(key, result);
+    }
+  }
+
+  Future<void> _editTag(BuildContext context, String key, TagSetting spec, String value) async {
+    // The other tag of the same mode: the two must differ.
+    const partner = {
+      'tag_from_mc': 'tag_from_mt',
+      'tag_from_mt': 'tag_from_mc',
+      'tag_from_mta': 'tag_from_mtb',
+      'tag_from_mtb': 'tag_from_mta',
+    };
+    final other = c.settings[partner[key]]?.tag;
+    final result = await showDialog<String>(
+      context: context,
+      builder: (_) => _SettingDialog.tag(spec: spec, initial: value, otherTag: other),
+    );
+    if (result == null) return;
+    if (result == _SettingDialog.recommended) {
+      await c.resetSetting(key);
+    } else {
+      await c.setSetting(key, result);
+    }
+  }
+
+  Future<void> _confirmResetAll(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('All relay settings back to recommended?'),
+        content: const Text('Every relay setting and tag on the board goes back to the recommended value.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Reset')),
+        ],
+      ),
+    );
+    if (ok == true) await c.resetAllSettings();
+  }
+
   Widget _statsCard(BuildContext context) {
     final s = c.stats;
     if (s == null) return const SizedBox.shrink();
@@ -623,6 +801,94 @@ class _RemoteScanPageState extends State<_RemoteScanPage> {
           ),
         );
       },
+    );
+  }
+}
+
+/// Asks for a new value of one relay setting. Returns the value as the
+/// board's "set" command takes it, [recommended] for "back to recommended",
+/// or null when cancelled. Save stays off while the value is not allowed.
+class _SettingDialog extends StatefulWidget {
+  static const recommended = '\u0000recommended';
+  final NumberSetting? number;
+  final TagSetting? tagSpec;
+  final String initial;
+  final String? otherTag;
+
+  const _SettingDialog.number({required NumberSetting spec, required this.initial})
+    : number = spec,
+      tagSpec = null,
+      otherTag = null;
+
+  const _SettingDialog.tag({required TagSetting spec, required this.initial, this.otherTag})
+    : number = null,
+      tagSpec = spec;
+
+  @override
+  State<_SettingDialog> createState() => _SettingDialogState();
+}
+
+class _SettingDialogState extends State<_SettingDialog> {
+  late final TextEditingController _text = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  String? get _error {
+    final t = _text.text.trim();
+    if (widget.number case final n?) return n.check(t);
+    final e = TagSetting.check(t);
+    if (e != null) return e;
+    if (t == widget.otherTag) return 'Must differ from the other tag (${widget.otherTag})';
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final n = widget.number, tg = widget.tagSpec;
+    final error = _error;
+    final t = _text.text.trim();
+    final warning = error != null ? null : (n != null ? n.warning(n.parse(t)!) : tg!.warningFor(t));
+    return AlertDialog(
+      title: Text(n?.label ?? tg!.label),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (n != null) Text(n.help, style: Theme.of(context).textTheme.bodySmall),
+            TextField(
+              controller: _text,
+              autofocus: true,
+              keyboardType: n != null ? TextInputType.number : TextInputType.text,
+              maxLength: n != null ? 6 : TagSetting.maxBytes,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                suffixText: n == null || n.unit.isEmpty ? null : n.unit,
+                helperText: n?.helperText ?? 'Recommended ${tg!.recommended}. 2-8 characters, no spaces.',
+                helperMaxLines: 2,
+                errorText: error,
+                errorMaxLines: 3,
+              ),
+            ),
+            if (warning != null) SettingWarning(warning),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, _SettingDialog.recommended),
+          child: const Text('Recommended'),
+        ),
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: error != null ? null : () => Navigator.pop(context, n != null ? '${n.parse(t)}' : t),
+          child: const Text('Save'),
+        ),
+      ],
     );
   }
 }

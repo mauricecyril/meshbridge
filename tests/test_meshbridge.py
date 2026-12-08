@@ -433,7 +433,61 @@ def test_config_clamps_unsafe_numbers(tmp_path):
     b = mb.load_config(str(p))["bridge"]
     assert b["send_gap_meshcore"] == 1.0
     assert b["max_bytes_meshtastic"] == 228
-    assert b["sender_limit_per_min"] == 0
+    # A negative number is a typo, not "off": the default keeps flood protection on.
+    assert b["sender_limit_per_min"] == 6
+
+
+def test_config_sender_limit_off_and_range(tmp_path, caplog):
+    p = tmp_path / "c.toml"
+    p.write_text("[bridge]\nsender_limit_per_min = 0\n")
+    with caplog.at_level("WARNING"):
+        assert mb.load_config(str(p))["bridge"]["sender_limit_per_min"] == 0  # 0 = off, written on purpose
+    assert "no per-sender limit" in caplog.text
+    p.write_text("[bridge]\nsender_limit_per_min = 500\n")
+    assert mb.load_config(str(p))["bridge"]["sender_limit_per_min"] == 60
+    p.write_text("[bridge]\nsender_limit_per_min = 12\n")
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        assert mb.load_config(str(p))["bridge"]["sender_limit_per_min"] == 12
+    assert "sender_limit_per_min" not in caplog.text  # within the comfortable range: no warning
+
+
+@pytest.mark.parametrize("val", ["true", "false", '"lots"'])
+def test_config_rejects_non_numbers(tmp_path, val):
+    p = tmp_path / "c.toml"
+    p.write_text(f"[bridge]\nsender_limit_per_min = {val}\n")
+    with pytest.raises(SystemExit):
+        mb.load_config(str(p))
+
+
+def test_config_queue_size_and_max_parts(tmp_path, caplog):
+    p = tmp_path / "c.toml"
+    p.write_text("[bridge]\nqueue_size = 1\nmax_parts = 20\ndedupe_seconds = -1\n")
+    b = mb.load_config(str(p))["bridge"]
+    assert b["queue_size"] == 5 and b["max_parts"] == 9 and b["dedupe_seconds"] == 600
+    p.write_text("[bridge]\nmax_parts = 2\nsend_gap_meshtastic = 1\n")
+    with caplog.at_level("WARNING"):
+        b = mb.load_config(str(p))["bridge"]
+    assert b["max_parts"] == 2 and "long messages lose their end" in caplog.text
+    assert "congest a Meshtastic mesh" in caplog.text
+    br = make_bridge(queue_size=7, max_parts=2)
+    assert br.to_mt.maxsize == 7
+    parts = mb.relay_parts("[MC]", "Al", "word " * 200, 80, 2)
+    assert len(parts) == 2 and parts[-1].endswith("(2/2)") and "…" in parts[-1]
+
+
+def test_config_defaults_have_no_warnings(caplog):
+    with caplog.at_level("WARNING"):
+        mb.validate_bridge(dict(mb.DEFAULTS["bridge"]))
+    assert caplog.text == ""
+
+
+def test_config_warns_about_custom_tags(tmp_path, caplog):
+    p = tmp_path / "c.toml"
+    p.write_text('[bridge]\ntag_from_meshcore = "{MC}"\n')
+    with caplog.at_level("WARNING"):
+        mb.load_config(str(p))
+    assert "other bridges only recognise their own tags" in caplog.text
 
 
 @pytest.mark.parametrize("tags", ['tag_from_meshcore = ""', 'tag_from_meshcore = "[X]"\ntag_from_meshtastic = "[X]"'])

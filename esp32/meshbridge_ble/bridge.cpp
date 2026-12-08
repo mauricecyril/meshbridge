@@ -71,26 +71,48 @@ void saveSettings() {
   hwSaveSettings(&g_settings, sizeof(g_settings));
 }
 
+void relaySettingDefaults(Settings &out) { out = s_defaults; }
+
 static void loadSettings() {
   const char *why = nullptr;
+  long tunDefaults[TUN_COUNT];
+  tunDefaults[TUN_SENDER_LIMIT] = SENDER_LIMIT_PER_MIN;
+  tunDefaults[TUN_PT_LIMIT] = PASSTHROUGH_LIMIT_PER_MIN;
+  tunDefaults[TUN_DEDUPE_MIN] = DEDUPE_MINUTES;
+  tunDefaults[TUN_GAP_MT] = SEND_GAP_MESHTASTIC_S;
+  tunDefaults[TUN_GAP_MC] = SEND_GAP_MESHCORE_S;
+  tunDefaults[TUN_BYTES_MT] = MAX_BYTES_MESHTASTIC;
+  tunDefaults[TUN_BYTES_MC] = MAX_BYTES_MESHCORE;
+  tunDefaults[TUN_NAME_BYTES] = MAX_NAME_BYTES;
+  tunDefaults[TUN_HOP_LIMIT] = MESHTASTIC_HOP_LIMIT;
+  tunDefaults[TUN_STUCK_REBOOT] = STUCK_REBOOT_MINUTES;
+  const char *const tagDefaults[TAG_COUNT] = {TAG_FROM_MESHCORE, TAG_FROM_MESHTASTIC, TAG_FROM_MESHTASTIC_A,
+                                              TAG_FROM_MESHTASTIC_B};
   if (!settingsFromDefaults(s_defaults, MT_ADDRESS, MT_PIN, MC_ADDRESS, MC_PIN, DEFAULT_CHANNEL_PAIRS,
                             sizeof(DEFAULT_CHANNEL_PAIRS) / sizeof(DEFAULT_CHANNEL_PAIRS[0]), CONTROL_PASSKEY, &why,
-                            BRIDGE_MODE, PASSTHROUGH))
+                            BRIDGE_MODE, PASSTHROUGH, tunDefaults, tagDefaults))
     out(TO_SERIAL, "config.h problem: %s (that value is ignored)", why);
 
   Settings saved;
   size_t n = hwLoadSettings(&saved, sizeof(saved)) ? sizeof(saved) : 0;
   if (n == 0) {
-    // Saved by firmware with the older layout (before the bridge mode was
-    // added)? Convert it, so an update keeps radios, PINs and pairs.
-    SettingsV1 old;
-    if (hwLoadSettings(&old, sizeof(old)) && settingsFromV1(old, saved)) {
+    // Saved by firmware with an older layout (before the bridge mode, or
+    // before the relay settings)? Convert it, so an update keeps radios,
+    // PINs and pairs. The layouts differ in size.
+    SettingsV2 v2;
+    SettingsV1 v1;
+    if ((hwLoadSettings(&v2, sizeof(v2)) && settingsFromV2(v2, s_defaults, saved)) ||
+        (hwLoadSettings(&v1, sizeof(v1)) && settingsFromV1(v1, s_defaults, saved))) {
       n = sizeof(saved);
       hwSaveSettings(&saved, sizeof(saved));
       out(TO_SERIAL, "Converted saved settings from the previous firmware");
     }
   }
   if (n == sizeof(saved) && settingsValid(saved) && saved.compiledHash == s_defaults.compiledHash) {
+    if (saved.tunCount < TUN_COUNT) {  // saved by firmware with fewer relay settings
+      settingsAddNewTunables(saved, s_defaults);
+      hwSaveSettings(&saved, sizeof(saved));
+    }
     g_settings = saved;
     out(TO_SERIAL, "Using saved settings");
     return;
@@ -128,6 +150,11 @@ void bridgeReboot(const char *why) {
 
 static RecoveryWatch s_recovery;
 
+void relaySettingsChanged() {
+  s_recovery.stuckMs = relayValue(TUN_STUCK_REBOOT) * 60000UL;
+  // Everything else is read where it is used.
+}
+
 // Last-resort self-recovery, checked every few seconds from loop().
 static void checkRecovery(uint32_t now) {
   static uint32_t last = 0;
@@ -138,7 +165,7 @@ static void checkRecovery(uint32_t now) {
   switch (s_recovery.update(now, configured, ready, hwFreeHeap(), phoneConnected())) {
     case RECOVERY_STUCK:
       out(TO_ALL, "log a radio has been unreachable for %u minutes; restarting the bridge's Bluetooth",
-          (unsigned)STUCK_REBOOT_MINUTES);
+          (unsigned)relayValue(TUN_STUCK_REBOOT));
       bridgeReboot("recovery");
       break;
     case RECOVERY_LOW_MEMORY:
@@ -156,25 +183,38 @@ static void checkRecovery(uint32_t now) {
 //     configured direction; direct messages never are (and are not logged);
 //   - our own transmissions and anything already carrying a bridge tag are
 //     dropped (loop prevention);
-//   - the same sender + text is relayed once per DEDUPE_MS;
+//   - the same sender + text is relayed once per "dedupe_min" minutes;
+//   - one sender gets at most "sender_limit" messages a minute relayed;
 //   - names and text are cleaned of control and bidi characters;
 //   - message text is never logged or sent to the app, only its size.
 // ---------------------------------------------------------------------------
 static Deduper s_dedupe;
+static SenderLimiter s_senders;
 static Outbox s_toMt, s_toMc;
 
-// Returns true if the message should be relayed (and remembers it).
-// Every meshbridge tag counts in both modes: text that already crossed any
-// bridge is never relayed again.
+// Every meshbridge tag counts in both modes, ours and the standard ones:
+// text that already crossed any bridge is never relayed again.
+static bool carriesTag(const char *body) {
+  for (uint8_t i = 0; i < TAG_COUNT; i++)
+    if (strstr(body, relayTag((TagId)i)) || strstr(body, TAG_DEFAULTS[i])) return true;
+  return false;
+}
+
+// Returns true if the message should be relayed (and remembers it). Rules
+// in the order of docs/relay-rules.md: a message dropped by the per-sender
+// limit is not remembered, so it can be sent again once the minute is over.
 static bool accept(const char *side, const char *senderKey, const char *body) {
   if (!body[0]) return false;
-  if (hasRelayTag(body, TAG_FROM_MC, TAG_FROM_MT) || hasRelayTag(body, TAG_FROM_MTA, TAG_FROM_MTB))
-    return false;  // a relay, not a person
-  uint32_t h = fnvAdd(FNV_START, side, strlen(side));
-  h = fnvAdd(h, senderKey, strlen(senderKey));
-  h = fnvAdd(h, "|", 1);
+  if (carriesTag(body)) return false;  // a relay, not a person
+  uint32_t k = fnvAdd(FNV_START, side, strlen(side));
+  k = fnvAdd(k, senderKey, strlen(senderKey));
+  uint32_t h = fnvAdd(k, "|", 1);
   h = fnvAdd(h, body, strlen(body));
-  return !s_dedupe.seen(h, millis(), DEDUPE_MS);
+  const uint32_t now = millis();
+  if (s_dedupe.contains(h, now, relayValue(TUN_DEDUPE_MIN) * 60000UL)) return false;
+  if (!s_senders.allows(k, now, (uint8_t)relayValue(TUN_SENDER_LIMIT))) return false;
+  s_dedupe.remember(h, now);
+  return true;
 }
 
 void relayFromMeshCore(const McChannelMsg &m, const char *selfName) {
@@ -182,7 +222,7 @@ void relayFromMeshCore(const McChannelMsg &m, const char *selfName) {
   int mt = g_settings.pairs.mtFor(m.channel);
   if (mt < 0) return;           // channel not bridged MeshCore -> Meshtastic
   size_t senderLen, bodyStart;
-  char sender[MAX_NAME_BYTES * 2 + 1] = "?", body[200];
+  char sender[TUN_MAX_NAME_BYTES * 2 + 1] = "?", body[200];
   if (mcSplitSender(m.text, m.textLen, senderLen, bodyStart)) {
     sanitizeText(m.text, senderLen, sender, sizeof(sender));
     sanitizeText(m.text + bodyStart, m.textLen - bodyStart, body, sizeof(body));
@@ -190,17 +230,17 @@ void relayFromMeshCore(const McChannelMsg &m, const char *selfName) {
     sanitizeText(m.text, m.textLen, body, sizeof(body));
   }
   if (selfName[0] && strcmp(sender, selfName) == 0) return;  // our own transmission
-  sender[utf8Cut(sender, strlen(sender), MAX_NAME_BYTES)] = 0;
+  sender[utf8Cut(sender, strlen(sender), relayValue(TUN_NAME_BYTES))] = 0;
   if (!accept("mc", sender, body)) { g_stats.dropped++; return; }
   char text[Outbox::SLOT_BYTES];
-  size_t n = formatRelay(text, sizeof(text), TAG_FROM_MC, sender, body, MAX_BYTES_MT);
+  size_t n = formatRelay(text, sizeof(text), relayTag(TAG_MC), sender, body, relayValue(TUN_BYTES_MT));
   if (!s_toMt.push(text, (uint8_t)mt)) { g_stats.dropped++; out(TO_ALL, "log Meshtastic queue full, dropped"); return; }
   out(TO_ALL, "log MC ch%u -> MT ch%d (%u bytes)", m.channel, mt, (unsigned)n);
 }
 
 // Meshtastic-to-Meshtastic mode ("mt-mt"): radio A sits in the "mt" slot and
-// radio B in the "mc" slot. A packet heard by A goes to B with TAG_FROM_MTA,
-// and one heard by B goes to A with TAG_FROM_MTB.
+// radio B in the "mc" slot. A packet heard by A goes to B with the
+// tag_from_mta tag, and one heard by B goes to A with tag_from_mtb.
 void relayFromMeshtastic(RadioId heardBy, const MtEvent &ev, const char *senderName) {
   if (ev.to != MT_BROADCAST) return;  // direct message: never relayed, not even logged
   const bool mtmt = radiosMode() == MODE_MT_MT;
@@ -220,9 +260,9 @@ void relayFromMeshtastic(RadioId heardBy, const MtEvent &ev, const char *senderN
   // Stored while nobody was connected? (needs a clock: MeshCore's)
   uint32_t now = meshcoreClock();
   if (now && ev.rxTime > 1600000000u && now > ev.rxTime + 120) return;
-  char sender[MAX_NAME_BYTES * 2 + 1], body[240], key[12];
+  char sender[TUN_MAX_NAME_BYTES * 2 + 1], body[240], key[12];
   sanitizeText((const uint8_t *)senderName, strlen(senderName), sender, sizeof(sender));
-  sender[utf8Cut(sender, strlen(sender), MAX_NAME_BYTES)] = 0;
+  sender[utf8Cut(sender, strlen(sender), relayValue(TUN_NAME_BYTES))] = 0;
   sanitizeText(ev.text, ev.textLen, body, sizeof(body));
   snprintf(key, sizeof(key), "%08x", (unsigned)ev.from);
   // Same "mt" key for both Meshtastic radios: one node heard on both meshes
@@ -232,16 +272,16 @@ void relayFromMeshtastic(RadioId heardBy, const MtEvent &ev, const char *senderN
   size_t n;
   if (!mtmt) {
     // MeshCore puts "OurName: " in front and cuts the whole thing at about
-    // 160 bytes; MAX_BYTES_MC leaves room for that.
-    n = formatRelay(text, sizeof(text), TAG_FROM_MT, sender, body, MAX_BYTES_MC);
+    // 160 bytes; the recommended bytes_mc (130) leaves room for that.
+    n = formatRelay(text, sizeof(text), relayTag(TAG_MT), sender, body, relayValue(TUN_BYTES_MC));
     if (!s_toMc.push(text, (uint8_t)dest)) { g_stats.dropped++; out(TO_ALL, "log MeshCore queue full, dropped"); return; }
     out(TO_ALL, "log MT ch%u -> MC ch%d (%u bytes)", (unsigned)ev.channel, dest, (unsigned)n);
   } else if (!fromB) {
-    n = formatRelay(text, sizeof(text), TAG_FROM_MTA, sender, body, MAX_BYTES_MT);
+    n = formatRelay(text, sizeof(text), relayTag(TAG_MTA), sender, body, relayValue(TUN_BYTES_MT));
     if (!s_toMc.push(text, (uint8_t)dest)) { g_stats.dropped++; out(TO_ALL, "log Meshtastic B queue full, dropped"); return; }
     out(TO_ALL, "log MT-A ch%u -> MT-B ch%d (%u bytes)", (unsigned)ev.channel, dest, (unsigned)n);
   } else {
-    n = formatRelay(text, sizeof(text), TAG_FROM_MTB, sender, body, MAX_BYTES_MT);
+    n = formatRelay(text, sizeof(text), relayTag(TAG_MTB), sender, body, relayValue(TUN_BYTES_MT));
     if (!s_toMt.push(text, (uint8_t)dest)) { g_stats.dropped++; out(TO_ALL, "log Meshtastic A queue full, dropped"); return; }
     out(TO_ALL, "log MT-B ch%u -> MT-A ch%d (%u bytes)", (unsigned)ev.channel, dest, (unsigned)n);
   }
@@ -431,7 +471,12 @@ void passthroughFromRadio(RadioId heardBy, const MtEvent &ev) {
     ctx.recipientHere = here && here->local(e.to);
     ctx.recipientThere = there && there->local(e.to);
   }
-  const PtVerdict v = ptCheck(s_ptFilter, s_ptPlan, side, e, ctx, millis(), DEDUPE_MS, PT_SENDER_PER_MIN, PT_PER_MIN);
+  // At least 10 minutes even with dedupe_min lower (or off): where the meshes
+  // overlap, a packet must cross once only, or it would loop.
+  uint32_t dedupeMs = relayValue(TUN_DEDUPE_MIN) * 60000UL;
+  if (dedupeMs < 600000UL) dedupeMs = 600000UL;
+  const PtVerdict v = ptCheck(s_ptFilter, s_ptPlan, side, e, ctx, millis(), dedupeMs, (uint8_t)relayValue(TUN_SENDER_LIMIT),
+                              (uint8_t)relayValue(TUN_PT_LIMIT));
   if (v != PT_PASS) {
     if (v == PT_SENDER_LIMIT || v == PT_LIMIT) g_stats.dropped++;
     return;
@@ -448,7 +493,8 @@ void passthroughFromRadio(RadioId heardBy, const MtEvent &ev) {
 // Messages wait in the queue while a radio is reconnecting.
 // Passed-through envelopes share the gap with text: both use the mesh's airtime.
 static void pumpOutboxes(uint32_t now) {
-  if (radioReady(RADIO_MT) && now - s_toMt.lastSend >= GAP_MT_MS) {
+  const uint32_t gapMt = relayValue(TUN_GAP_MT) * 1000UL;
+  if (radioReady(RADIO_MT) && now - s_toMt.lastSend >= gapMt) {
     if (s_toMt.front()) {
       if (radioSend(RADIO_MT, s_toMt.frontChannel(), s_toMt.front())) g_stats.toMt++;
       s_toMt.pop();
@@ -459,7 +505,7 @@ static void pumpOutboxes(uint32_t now) {
       s_toMt.lastSend = now;
     }
   }
-  const uint32_t gapMc = radiosMode() == MODE_MT_MT ? GAP_MT_MS : GAP_MC_MS;  // the "mc" slot's radio
+  const uint32_t gapMc = radiosMode() == MODE_MT_MT ? gapMt : relayValue(TUN_GAP_MC) * 1000UL;  // the "mc" slot's radio
   if (radioReady(RADIO_MC) && now - s_toMc.lastSend >= gapMc) {
     if (s_toMc.front()) {
       if (radioSend(RADIO_MC, s_toMc.frontChannel(), s_toMc.front())) g_stats.toMc++;
@@ -481,6 +527,7 @@ void setup() {
   delay(500);
   s_events = xQueueCreate(EVENT_QUEUE_DEPTH, sizeof(Event));
   s_dedupe.clear();
+  s_senders.clear();
   s_toMt.clear();
   s_toMc.clear();
   s_rawToMt.clear();
@@ -511,7 +558,7 @@ void setup() {
 
   controlBegin();
   radiosBegin();
-  s_recovery.stuckMs = STUCK_REBOOT_MINUTES * 60000UL;
+  s_recovery.stuckMs = relayValue(TUN_STUCK_REBOOT) * 60000UL;
   s_recovery.lowHeapBytes = LOW_HEAP_REBOOT_BYTES;
   s_recovery.begin(millis());
   out(TO_SERIAL, "Bluetooth name %s. Type 'help' for commands.", g_deviceName);

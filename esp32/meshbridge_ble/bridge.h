@@ -76,6 +76,11 @@ void factoryReset();
 void bridgeReboot(const char *why);  // clean restart; why is reported after boot
 extern const char *g_bootReason;     // why the bridge last started: power_on, power_dip, ...
 uint32_t meshcoreClock();  // unix time from the MeshCore radio, 0 if unknown
+// Relay settings (settings.h TUNABLES) in effect, and the tags.
+static inline uint16_t relayValue(TunableId id) { return g_settings.tun[id]; }
+static inline const char *relayTag(TagId id) { return g_settings.tags[id]; }
+void relaySettingsChanged();  // after "set": applies what is not read on every use
+void relaySettingDefaults(Settings &out);  // the config.h values (for "set <name> config")
 
 // Relay entry points, called by the radio links on the loop task.
 // `heardBy` is the slot of the Meshtastic radio that heard the packet

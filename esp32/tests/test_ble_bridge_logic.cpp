@@ -354,12 +354,15 @@ static void testSettingsModes() {
   v1.compiledHash = a.compiledHash;
   strcpy(v1.radio[RADIO_MC].addr, "aa:bb:cc:dd:ee:02");
   Settings up;
-  CHECK(settingsFromV1(v1, up) && up.mode == MODE_MC_MT && up.version == SETTINGS_VERSION);
+  CHECK(settingsFromV1(v1, a, up) && up.mode == MODE_MC_MT && up.version == SETTINGS_VERSION);
   CHECK(up.compiledHash == a.compiledHash && !strcmp(up.radio[RADIO_MC].addr, "aa:bb:cc:dd:ee:02"));
   CHECK(up.pairs.n == 2 && up.controlPasskey == 482913);
+  CHECK(up.tunCount == TUN_COUNT && up.tun[TUN_SENDER_LIMIT] == 6 && !strcmp(up.tags[TAG_MC], "[MC]"));
   v1.version = 2;
-  CHECK(!settingsFromV1(v1, up));
-  CHECK(sizeof(SettingsV1) != sizeof(Settings));  // the two layouts are told apart by size
+  CHECK(!settingsFromV1(v1, a, up));
+  // The layouts are told apart by size.
+  CHECK(sizeof(SettingsV1) != sizeof(Settings) && sizeof(SettingsV2) != sizeof(Settings));
+  CHECK(sizeof(SettingsV1) != sizeof(SettingsV2));
 
   // Input words for the second Meshtastic radio.
   RadioId r;
@@ -927,6 +930,147 @@ static void testPassthroughSettingsField() {
   CHECK(!parsePassthrough("yes", p) && !strcmp(passthroughName(PT_OFF), "off"));
 }
 
+static void testRelaySettings() {
+  const ChannelPair pairs[] = {{0, 0, DIR_BOTH}};
+  const char *why;
+  Settings rec, s;
+  // No relay values given: the recommended ones, and the hash is the same
+  // as before relay settings existed (older saved settings keep matching).
+  CHECK(settingsFromDefaults(rec, "", -1, "", -1, pairs, 1, 482913, &why));
+  CHECK(rec.tunCount == TUN_COUNT && settingsValid(rec));
+  for (uint8_t i = 0; i < TUN_COUNT; i++) CHECK(rec.tun[i] == TUNABLES[i].rec);
+  for (uint8_t i = 0; i < TAG_COUNT; i++) CHECK(!strcmp(rec.tags[i], TAG_DEFAULTS[i]));
+  // The recommended values are allowed, and none of them is risky.
+  for (uint8_t i = 0; i < TUN_COUNT; i++) {
+    CHECK(tunableAllowed((TunableId)i, TUNABLES[i].rec));
+    CHECK(tunableWarning((TunableId)i, TUNABLES[i].rec) == nullptr);
+    CHECK(TUNABLES[i].lo >= 1 && TUNABLES[i].lo <= TUNABLES[i].hi);  // 0 only through zeroOff
+  }
+
+  // config.h values: same as recommended -> same hash; different -> new hash.
+  long tun[TUN_COUNT];
+  for (uint8_t i = 0; i < TUN_COUNT; i++) tun[i] = TUNABLES[i].rec;
+  const char *tags[TAG_COUNT] = {"[MC]", "[MT]", "[MTA]", "[MTB]"};
+  CHECK(settingsFromDefaults(s, "", -1, "", -1, pairs, 1, 482913, &why, MODE_MC_MT, PT_OFF, tun, tags));
+  CHECK(s.compiledHash == rec.compiledHash);
+  tun[TUN_SENDER_LIMIT] = 12;
+  CHECK(settingsFromDefaults(s, "", -1, "", -1, pairs, 1, 482913, &why, MODE_MC_MT, PT_OFF, tun, tags));
+  CHECK(s.tun[TUN_SENDER_LIMIT] == 12 && s.compiledHash != rec.compiledHash);
+  tun[TUN_SENDER_LIMIT] = 0;  // off is allowed
+  CHECK(settingsFromDefaults(s, "", -1, "", -1, pairs, 1, 482913, &why, MODE_MC_MT, PT_OFF, tun, tags));
+  CHECK(s.tun[TUN_SENDER_LIMIT] == 0 && tunableWarning(TUN_SENDER_LIMIT, 0) != nullptr);
+  // Out of range in config.h: reported, recommended value used.
+  tun[TUN_SENDER_LIMIT] = 61;
+  CHECK(!settingsFromDefaults(s, "", -1, "", -1, pairs, 1, 482913, &why, MODE_MC_MT, PT_OFF, tun, tags) && why);
+  CHECK(s.tun[TUN_SENDER_LIMIT] == 6);
+  tun[TUN_SENDER_LIMIT] = -1;
+  CHECK(!settingsFromDefaults(s, "", -1, "", -1, pairs, 1, 482913, &why, MODE_MC_MT, PT_OFF, tun, tags));
+  tun[TUN_SENDER_LIMIT] = 6;
+  tun[TUN_GAP_MT] = 0;  // no zero for send gaps: that would flood the mesh
+  CHECK(!settingsFromDefaults(s, "", -1, "", -1, pairs, 1, 482913, &why, MODE_MC_MT, PT_OFF, tun, tags));
+  CHECK(s.tun[TUN_GAP_MT] == 2);
+  tun[TUN_GAP_MT] = 2;
+  tun[TUN_BYTES_MC] = 161;  // past MeshCore's limit (and the send buffer)
+  CHECK(!settingsFromDefaults(s, "", -1, "", -1, pairs, 1, 482913, &why, MODE_MC_MT, PT_OFF, tun, tags));
+  tun[TUN_BYTES_MC] = 130;
+  tun[TUN_STUCK_REBOOT] = 5;  // a restart every few minutes is not allowed; 0 (never) is
+  CHECK(!settingsFromDefaults(s, "", -1, "", -1, pairs, 1, 482913, &why, MODE_MC_MT, PT_OFF, tun, tags));
+  tun[TUN_STUCK_REBOOT] = 0;
+  CHECK(settingsFromDefaults(s, "", -1, "", -1, pairs, 1, 482913, &why, MODE_MC_MT, PT_OFF, tun, tags));
+  tun[TUN_STUCK_REBOOT] = 60;
+
+  // Tags: 2-8 printable characters, no spaces, the two of a mode different.
+  CHECK(tagValid("[MC]") && tagValid("<<") && tagValid("[ABCDEF]"));
+  CHECK(!tagValid("") && !tagValid("x") && !tagValid("[A B]") && !tagValid("[ABCDEFG]") && !tagValid("\xC3\xA9\xC3\xA9"));
+  const char *same[TAG_COUNT] = {"[X]", "[X]", "[MTA]", "[MTB]"};
+  CHECK(!settingsFromDefaults(s, "", -1, "", -1, pairs, 1, 482913, &why, MODE_MC_MT, PT_OFF, tun, same) && why);
+  CHECK(!strcmp(s.tags[TAG_MC], "[MC]") && !strcmp(s.tags[TAG_MT], "[MT]"));
+  const char *custom[TAG_COUNT] = {"{MC}", "{MT}", "[MTA]", "[MTB]"};
+  CHECK(settingsFromDefaults(s, "", -1, "", -1, pairs, 1, 482913, &why, MODE_MC_MT, PT_OFF, tun, custom));
+  CHECK(!strcmp(s.tags[TAG_MC], "{MC}") && s.compiledHash != rec.compiledHash && settingsValid(s));
+
+  // Corrupt relay settings from flash are rejected.
+  Settings bad = rec;
+  bad.tun[TUN_HOP_LIMIT] = 8;
+  CHECK(!settingsValid(bad));
+  bad = rec;
+  bad.tun[TUN_DEDUPE_MIN] = 0;  // 0 = off is allowed
+  CHECK(settingsValid(bad));
+  bad.tunCount = 0;
+  CHECK(!settingsValid(bad));
+  bad = rec;
+  memset(bad.tags[TAG_MTA], 'x', sizeof(bad.tags[TAG_MTA]));  // unterminated
+  CHECK(!settingsValid(bad));
+  bad = rec;
+  strcpy(bad.tags[TAG_MTB], "[MTA]");
+  CHECK(!settingsValid(bad));
+
+  // Saved by firmware that knew fewer relay settings: the new ones come
+  // from config.h. Saved by newer firmware with more: the extra are ignored.
+  Settings older = rec;
+  older.tunCount = 3;
+  older.tun[TUN_GAP_MT] = 0;  // garbage past tunCount does not matter
+  CHECK(settingsValid(older));
+  settingsAddNewTunables(older, rec);
+  CHECK(older.tunCount == TUN_COUNT && older.tun[TUN_GAP_MT] == 2 && settingsValid(older));
+  Settings newer = rec;
+  newer.tunCount = TUN_SLOTS;
+  newer.tun[TUN_SLOTS - 1] = 9999;
+  CHECK(settingsValid(newer));
+
+  // Layout 2 (before relay settings) converts and keeps everything else.
+  SettingsV2 v2;
+  memset(&v2, 0, sizeof(v2));
+  v2.version = 2;
+  memcpy(v2.radio, rec.radio, sizeof(v2.radio));
+  strcpy(v2.radio[RADIO_MT].addr, "aa:bb:cc:dd:ee:03");
+  v2.pairs = rec.pairs;
+  v2.controlPasskey = rec.controlPasskey;
+  v2.compiledHash = rec.compiledHash;
+  v2.mode = MODE_MT_MT;
+  v2.passthrough = PT_CHANNELS;
+  Settings up;
+  CHECK(settingsFromV2(v2, rec, up) && up.version == SETTINGS_VERSION && up.mode == MODE_MT_MT);
+  CHECK(up.passthrough == PT_CHANNELS && !strcmp(up.radio[RADIO_MT].addr, "aa:bb:cc:dd:ee:03"));
+  CHECK(up.compiledHash == rec.compiledHash && up.tun[TUN_SENDER_LIMIT] == 6 && !strcmp(up.tags[TAG_MTB], "[MTB]"));
+  v2.version = 1;
+  CHECK(!settingsFromV2(v2, rec, up));
+
+  // Names, words and warnings.
+  TunableId id;
+  TagId tg;
+  CHECK(parseTunableKey("sender_limit", id) && id == TUN_SENDER_LIMIT);
+  CHECK(parseTunableKey("stuck_reboot", id) && id == TUN_STUCK_REBOOT && !parseTunableKey("sender", id));
+  CHECK(parseTagKey("tag_from_mtb", tg) && tg == TAG_MTB && !parseTagKey("tag", tg));
+  CHECK(tunableWarning(TUN_SENDER_LIMIT, 30) != nullptr && tunableWarning(TUN_SENDER_LIMIT, 10) == nullptr);
+  CHECK(tunableWarning(TUN_GAP_MT, 1) != nullptr && tunableWarning(TUN_HOP_LIMIT, 5) != nullptr);
+  CHECK(tunableWarning(TUN_BYTES_MC, 150) != nullptr && tunableWarning(TUN_DEDUPE_MIN, 0) != nullptr);
+  CHECK(!tunableAllowed(TUN_PT_LIMIT, 0) && !tunableAllowed(TUN_HOP_LIMIT, 0) && tunableAllowed(TUN_HOP_LIMIT, 7));
+  for (uint8_t i = 0; i < TUN_COUNT; i++) CHECK(strlen(TUNABLES[i].key) < 16);
+}
+
+static void testSenderLimiter() {
+  SenderLimiter l;
+  l.clear();
+  // 3 a minute per sender; others are not affected.
+  CHECK(l.allows(1, 1000, 3) && l.allows(1, 2000, 3) && l.allows(1, 3000, 3));
+  CHECK(!l.allows(1, 4000, 3));
+  CHECK(l.allows(2, 4000, 3));
+  CHECK(l.allows(1, 61001, 3));  // a new minute
+  CHECK(l.allows(1, 5000, 0));   // 0 = no limit
+  // Many senders: memory stays fixed, and a sender still inside its minute
+  // is not pushed out while idle slots exist.
+  l.clear();
+  CHECK(l.allows(7, 100, 1) && !l.allows(7, 200, 1));
+  for (uint32_t k = 100; k < 131; k++) CHECK(l.allows(k, 300, 1));  // fills the other 31 slots
+  CHECK(!l.allows(7, 400, 1));
+  // Every slot busy: the oldest window makes room, the limit still holds for new keys.
+  CHECK(l.allows(999, 500, 1) && !l.allows(999, 600, 1));
+  // Clock wrap-around.
+  l.clear();
+  CHECK(l.allows(3, 0xFFFFFF00u, 1) && !l.allows(3, 0x00000010u, 1));
+}
+
 int main() {
   testOta();
   testRecovery();
@@ -941,6 +1085,8 @@ int main() {
   testInputChecks();
   testSettings();
   testSettingsModes();
+  testRelaySettings();
+  testSenderLimiter();
   testPasskeys();
   testPassthroughPlan();
   testPassthroughSettings();

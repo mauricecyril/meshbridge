@@ -83,6 +83,20 @@ static const ChannelPair CHANNEL_PAIRS[] = {
 
 Direct messages on either mesh are never relayed, and unlisted channels stay local.
 
+### Other settings
+
+The relay settings are constants a few lines below `CHANNEL_PAIRS`; change one and re-flash.
+Recommended values, limits and warnings are the same as on the other bridges
+([README, section 8](../README.md#8-all-settings)):
+
+| Constant | Recommended | Allowed | Meaning |
+|---|---|---|---|
+| `SENDER_LIMIT_PER_MIN` | 6 | 0-60 (0 = off; the build fails above 60) | messages a minute relayed from one sender. Above about 20 one person can take most of the other mesh's airtime; 0 removes the limit |
+| `DEDUPE_MS` | 10 minutes | | the same sender + text is relayed once in this time |
+| `GAP_MT_MS` / `GAP_MC_MS` | 2000 / 3000 ms | at least 1000 | pause between transmissions; shorter congests the mesh |
+| `MAX_BYTES_MT` / `MAX_BYTES_MC` | 200 / 130 | at most 228 / 160 | longer text is cut |
+| `TAG_FROM_MC` / `TAG_FROM_MT` | `[MC]` / `[MT]` | different | loop protection: use the same tags on every bridge on these meshes |
+
 **MeshCore board:** flash *Companion – USB Serial* firmware. Set its radio preset and name with
 the MeshCore app over USB **before** wiring it to the bridge.
 
