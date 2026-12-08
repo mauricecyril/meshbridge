@@ -230,13 +230,50 @@ struct Deduper {
   Entry e[32];
   uint8_t next;
   void clear() { memset(e, 0, sizeof(e)); next = 0; }
-  // Returns true if seen within windowMs; otherwise remembers it and returns false.
-  bool seen(uint32_t hash, uint32_t nowMs, uint32_t windowMs) {
-    for (auto &x : e)
+  // True if remembered within windowMs (a window of 0 never matches).
+  bool contains(uint32_t hash, uint32_t nowMs, uint32_t windowMs) const {
+    for (const auto &x : e)
       if (x.at != 0 && x.hash == hash && nowMs - x.at < windowMs) return true;
+    return false;
+  }
+  void remember(uint32_t hash, uint32_t nowMs) {
     e[next] = {hash, nowMs | 1};  // |1 so a stored entry is never 0
     next = (uint8_t)((next + 1) % (sizeof(e) / sizeof(e[0])));
+  }
+  // Returns true if seen within windowMs; otherwise remembers it and returns false.
+  bool seen(uint32_t hash, uint32_t nowMs, uint32_t windowMs) {
+    if (contains(hash, nowMs, windowMs)) return true;
+    remember(hash, nowMs);
     return false;
+  }
+};
+
+// Per-sender flood limit: at most perMin messages from one sender (a hash
+// of mesh + sender) in a one-minute window. perMin = 0 means no limit.
+// Fixed size: a sender whose window is over (or, with every slot busy, the
+// oldest one) makes room for a new one, so memory never grows.
+struct SenderLimiter {
+  struct Sender { uint32_t key, start; uint8_t count; };
+  Sender s[32];
+  void clear() { memset(s, 0, sizeof(s)); }
+  static uint32_t age(const Sender &x, uint32_t now) { return x.start ? now - x.start : 0xFFFFFFFFu; }
+  bool allows(uint32_t key, uint32_t now, uint8_t perMin) {
+    if (!perMin) return true;
+    // Not known yet: take the slot whose window started longest ago (an
+    // empty slot first, then one whose minute is over).
+    Sender *hit = nullptr, *spare = &s[0];
+    for (auto &x : s) {
+      if (x.start && x.key == key) { hit = &x; break; }
+      if (age(x, now) > age(*spare, now)) spare = &x;
+    }
+    if (!hit) {
+      hit = spare;
+      *hit = {key, now | 1, 0};
+    }
+    if (now - hit->start >= 60000) { hit->start = now | 1; hit->count = 0; }
+    if (hit->count >= perMin) return false;
+    hit->count++;
+    return true;
   }
 };
 
@@ -900,11 +937,9 @@ static const char PT_DM_CHANNEL[] = "PKI";  // channel id of encrypted direct me
 // and per direction. Fixed size: no allocation.
 struct PtFilter {
   struct Seen { uint32_t from, id, at; };
-  struct Sender { uint32_t num, start; uint8_t count; };
   Seen seen[96];
   uint8_t seenNext;
-  Sender senders[32];
-  uint8_t senderNext;
+  SenderLimiter senders;
   uint32_t dirStart[2];
   uint8_t dirCount[2];
 
@@ -920,20 +955,7 @@ struct PtFilter {
     seenNext = (uint8_t)((seenNext + 1) % (sizeof(seen) / sizeof(seen[0])));
   }
   // One-minute windows. perMin = 0 means no limit.
-  bool senderAllows(uint32_t num, uint32_t now, uint8_t perMin) {
-    if (!perMin) return true;
-    Sender *s = nullptr;
-    for (auto &x : senders) if (x.start && x.num == num) { s = &x; break; }
-    if (!s) {
-      s = &senders[senderNext];
-      senderNext = (uint8_t)((senderNext + 1) % (sizeof(senders) / sizeof(senders[0])));
-      *s = {num, now | 1, 0};
-    }
-    if (now - s->start >= 60000) { s->start = now | 1; s->count = 0; }
-    if (s->count >= perMin) return false;
-    s->count++;
-    return true;
-  }
+  bool senderAllows(uint32_t num, uint32_t now, uint8_t perMin) { return senders.allows(num, now, perMin); }
   bool directionAllows(int side, uint32_t now, uint8_t perMin) {
     if (!dirStart[side] || now - dirStart[side] >= 60000) { dirStart[side] = now | 1; dirCount[side] = 0; }
     if (dirCount[side] >= perMin) return false;

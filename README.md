@@ -723,6 +723,49 @@ please be back at the parking lot by 6 pm. Bring a headlamp just in case. (2/2)
 
 ## 8. All settings
 
+Every bridge (Pi / Linux, the Bluetooth bridge board, the phone app) has the same relay
+settings. Where you change them:
+
+| Bridge | How |
+|---|---|
+| Pi / Linux / Docker | `/etc/meshbridge/config.toml` ([`bridge/config.example.toml`](bridge/config.example.toml)), then `sudo systemctl restart meshbridge` |
+| Bluetooth bridge board (ESP32 / nRF52840) | phone app: *Bridge board* → **Relay settings** card; or `set <name> <value>` on the USB console ([list](docs/esp32-ble.md#relay-settings)); starting values in `config.h` |
+| Phone app (bridging on the phone) | **Settings** (gear icon) |
+| Wired ESP32 sketch | constants at the top of `meshbridge_esp32.ino`, then re-flash |
+
+### Relay settings: recommended values, limits and warnings
+
+The **recommended** values suit most meshes; start with them. Values outside the **allowed**
+range are refused (the app and the board) or clamped (Pi, with a log line), so no setting can
+switch off loop protection or let the bridge transmit without a pause. Values that are allowed
+but can cause trouble show a **warning** in the app, on the board's console and in the Pi's log.
+
+| Setting | Pi `config.toml` | Board `set` | Recommended | Allowed | Warning when | Why |
+|---|---|---|---|---|---|---|
+| **Per-sender limit**: messages a minute relayed from one person | `sender_limit_per_min` | `sender_limit` | 6 | 0-60 (0 = off) | 0 (off), or above 20 | off: one person or a stuck node can fill the queue and the other mesh's airtime; high: one sender takes most of it |
+| Ignore repeats: the same person + same text is relayed once in | `dedupe_seconds` | `dedupe_min` (minutes) | 600 s / 10 min | 0-86400 s / 0-1440 min (0 = off) | 0 (off), or under 60 s | re-deliveries and repeats are relayed again |
+| Pause between Meshtastic transmissions | `send_gap_meshtastic` | `gap_mt` | 2 s | 1-60 s | under 2 s, or over 30 s | short: congests the mesh; long: bursts wait and the queue fills |
+| Pause between MeshCore transmissions | `send_gap_meshcore` | `gap_mc` | 3 s | 1-60 s | under 3 s, or over 30 s | as above |
+| Longest message into Meshtastic | `max_bytes_meshtastic` | `bytes_mt` | 200 bytes | 40-228 | under 80, or over 200 | near 228 some apps and radios drop the message |
+| Longest message into MeshCore | `max_bytes_meshcore` | `bytes_mc` | 130 bytes | 40-160 | under 80, or over 130 | MeshCore cuts at 160 bytes *including* the bridge radio's name |
+| Longest sender name | `max_name_chars` | `name_bytes` | 20 | 4-40 | under 8, or over 24 | short names are hard to tell apart; long ones leave less room for text |
+| Passthrough limit (Meshtastic ⇄ Meshtastic): packets a minute each way | `passthrough_limit_per_min` | `pt_limit` | 20 | 1-120 | under 5, or over 40 | positions and telemetry cross too |
+| Tags in front of relayed text | `tag_from_meshcore`, `tag_from_meshtastic`, `tag_from_meshtastic_a`, `tag_from_meshtastic_b` | `tag_from_mc`, `tag_from_mt`, `tag_from_mta`, `tag_from_mtb` | `[MC]` `[MT]` `[MTA]` `[MTB]` | non-empty, the two of a mode different (board and app: 2-8 characters, no spaces) | any change | **tags are what stops relay loops**: every bridge on the same meshes must use the same tags |
+| Meshtastic hop limit of what the bridge sends | – (the radio's own setting) | `hop_limit` | 3 | 1-7 | under 2, or over 3 | more hops = more airtime on the whole mesh |
+| Restart when a radio is unreachable for | – (systemd restarts it) | `stuck_reboot` (minutes) | 60 | 0 or 10-1440 (0 = never) | 0 | the board then never restarts itself |
+| Queue: messages waiting per radio | `queue_size` | – (8, fixed) | 50 | 5-200 | over 100 | a long queue keeps sending for minutes after a burst |
+| Parts a long message is split into | `max_parts` | – (the board cuts instead) | 9 | 1-9 | under 3 | the end of long messages is lost (marked `…`) |
+
+The board's encrypted passthrough always remembers packets for at least 10 minutes, even with
+`dedupe_min` lower or off, so a packet never crosses twice where the meshes overlap.
+
+Settings that stay in `config.h` on the bridge board on purpose (changing them over Bluetooth
+could weaken its protections or lock you out): the phone passkey, the pairing window, the pair
+button, the USB console and Bluetooth control switches, and the firmware-update timers. See
+[docs/esp32-ble.md](docs/esp32-ble.md#relay-settings).
+
+### Other Pi / Linux settings
+
 Every key is optional. Full commented file: [`bridge/config.example.toml`](bridge/config.example.toml).
 
 | Key | Default | Meaning |
@@ -732,21 +775,19 @@ Every key is optional. Full commented file: [`bridge/config.example.toml`](bridg
 | `[meshcore] port`, `[meshtastic] port` | `"auto"` | serial ports; `auto` finds the MeshCore radio by asking each port |
 | `ble_address` (each radio), `[meshcore] ble_pin` | – | Bluetooth address or name (`--scan-ble`), optional MeshCore PIN |
 | `[[channels]] meshcore / meshtastic / direction` | `0 / 0 / "both"` | channel pairs to bridge (section 6) |
-| `tag_from_meshcore` / `tag_from_meshtastic` | `"[MC]"` / `"[MT]"` | prefix on relayed text; must be different and non-empty |
 | `[[channels]] meshtastic / meshtastic_b / direction` | `0 / 0 / "both"` | Meshtastic-to-Meshtastic mode: radio A's slot, radio B's slot, `"both"`, `"a_to_b"` or `"b_to_a"` |
-| `tag_from_meshtastic_a` / `tag_from_meshtastic_b` | `"[MTA]"` / `"[MTB]"` | Meshtastic-to-Meshtastic mode: prefix on text from radio A / from radio B |
 | `passthrough` | `false` | Meshtastic-to-Meshtastic mode: channels with the same name and key on both radios cross as the original encrypted packets, not tagged text ([guide](docs/meshtastic-to-meshtastic.md#8-encrypted-passthrough-channels-and-direct-messages)) |
-| `passthrough_dms` / `passthrough_limit_per_min` | `true` / `20` | with `passthrough`: also pass encrypted direct messages; packets a minute in each direction (1-120) |
+| `passthrough_dms` | `true` | with `passthrough`: also pass encrypted direct messages |
 | `meshtastic_name` | `"short"` | show Meshtastic senders by short or long name |
-| `max_bytes_meshcore` / `max_bytes_meshtastic` | `130` / `200` | longer text is split into parts (max 9); lowered automatically for a long MeshCore node name |
-| `send_gap_meshcore` / `send_gap_meshtastic` | `3.0` / `2.0` s | pause between transmissions, protects shared airtime (minimum 1 s) |
-| `sender_limit_per_min` | `6` | per-sender flood limit (`0` = off) |
-| `dedupe_seconds` | `600` | same sender + same text is relayed once in this window |
 | `ignore_prefixes` | `[]` | e.g. `["!", "/"]` keeps bot commands on their own mesh |
-| `relay_backlog` | `false` | `true` also relays MeshCore messages queued while the bridge was off |
-| `log_messages` | `false` | `true` writes message text to the log |
+| `relay_backlog` | `false` | `true` also relays MeshCore messages queued while the bridge was off (can arrive as a burst) |
+| `log_messages` | `false` | `true` writes message text to the log (journald keeps it on disk) |
 
-Out-of-range numbers are clamped to safe limits and logged.
+Out-of-range numbers are clamped to the allowed range and logged. A negative number, or `true` /
+`false` where a number belongs, is a mistake rather than a request for "off": a negative number
+is replaced by the default (so `sender_limit_per_min = -5` keeps the limit at 6), and `true` /
+`false` stops the bridge with an error. To turn the per-sender limit or duplicate suppression off,
+write `0`.
 
 ---
 
@@ -770,7 +811,8 @@ flowchart LR
   only, read-only system, 200 MB memory cap.
 - No network ports are opened. On the Pi image, the only service listening is SSH.
 - Incoming radio text is treated as untrusted: control and hidden Unicode characters are
-  removed, names and messages are length-limited, and each sender is rate-limited.
+  removed, names and messages are length-limited, and each sender is rate-limited (6 messages a
+  minute by default; [adjustable](#8-all-settings) on every bridge).
 - DMs are never relayed, and message text isn't logged unless you turn it on.
 - Every buffer has a fixed limit; a test relays 50,000 messages to check memory doesn't grow.
 - No passwords, Wi-Fi details, keys or personal data are stored in this repository.

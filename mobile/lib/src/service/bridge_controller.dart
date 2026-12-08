@@ -147,9 +147,17 @@ class BridgeController extends ChangeNotifier {
 
   Future<void> updateConfig(BridgeConfig c) async {
     final replan = c.passthrough != config.passthrough || c.channels != config.channels;
+    final ptLimits =
+        c.senderLimitPerMin != config.senderLimitPerMin ||
+        c.passthroughPerMin != config.passthroughPerMin ||
+        c.dedupeSeconds != config.dedupeSeconds;
     config = c;
     await _store.saveConfig(c);
     if (running) _buildCore(); // new rules take effect immediately
+    // ...and so do the send pauses and the passthrough limits.
+    _toMeshtastic?.gap = Duration(milliseconds: c.sendGapMeshtasticMs);
+    _toMeshcore?.gap = Duration(milliseconds: c.mode.twoMeshtastic ? c.sendGapMeshtasticMs : c.sendGapMeshcoreMs);
+    if (ptLimits && _ptFilter != null) _ptFilter = _newPtFilter();
     if (replan) _ptReset();
     _ptPoll();
     notifyListeners();
@@ -399,13 +407,17 @@ class BridgeController extends ChangeNotifier {
     }
     _ptPlan = plan;
     _core?.passthroughPlan = plan;
-    _ptFilter = PtFilter(
-      dedupeMs: (config.dedupeSeconds < 600 ? 600 : config.dedupeSeconds) * 1000,
-      senderPerMin: config.senderLimitPerMin,
-      perMin: config.passthroughPerMin,
-    );
+    _ptFilter = _newPtFilter();
     _ptSetState('on');
   }
+
+  // At least 10 minutes of duplicate memory even with a shorter (or no)
+  // dedupe window: where the meshes overlap a packet must cross once only.
+  PtFilter _newPtFilter() => PtFilter(
+    dedupeMs: (config.dedupeSeconds < 600 ? 600 : config.dedupeSeconds) * 1000,
+    senderPerMin: config.senderLimitPerMin,
+    perMin: config.passthroughPerMin,
+  );
 
   /// Writes what each radio still lacks, in one settings transaction (the
   /// radio restarts once at the end).

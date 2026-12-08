@@ -228,7 +228,66 @@ class FakeEsp32Bridge extends FakeRadio {
   /// How the next `pair` goes.
   FakePairOutcome pairOutcome = FakePairOutcome.ready;
 
+  /// Firmware with the "set" command (relay settings), like the real one:
+  /// name -> (value, min, max, recommended, 0 = off allowed).
+  bool hasSettings = false;
+  final Map<String, (int, int, int, int, bool)> numbers = {
+    'sender_limit': (6, 1, 60, 6, true),
+    'gap_mt': (2, 1, 60, 2, false),
+    'pt_limit': (20, 1, 120, 20, false),
+  };
+  final Map<String, String> tags = {'tag_from_mc': '[MC]', 'tag_from_mt': '[MT]'};
+  static const _tagDefaults = {'tag_from_mc': '[MC]', 'tag_from_mt': '[MT]'};
+
   FakeEsp32Bridge() : super(RemoteUuids.service);
+
+  void _settingLine(String k) {
+    if (numbers[k] case (final v, final lo, final hi, final rec, final off)) {
+      say('setting $k $v min=$lo max=$hi rec=$rec off=${off ? 1 : 0}');
+    } else {
+      say('setting $k ${tags[k]} rec=${_tagDefaults[k]} tag=1');
+    }
+  }
+
+  void _settings() {
+    for (final k in [...numbers.keys, ...tags.keys]) {
+      _settingLine(k);
+    }
+    say('setting-end ${numbers.length + tags.length}');
+  }
+
+  void _set(List<String> w) {
+    if (w.length == 1) {
+      _settings();
+      say('ok set');
+      return;
+    }
+    if (w[1] == 'defaults') {
+      numbers.updateAll((k, v) => (v.$4, v.$2, v.$3, v.$4, v.$5));
+      tags.updateAll((k, v) => _tagDefaults[k]!);
+      say('ok set defaults');
+      _settings();
+      return;
+    }
+    final k = w[1];
+    if (numbers[k] case (_, final lo, final hi, final rec, final off)) {
+      final v = w[2] == 'default' ? rec : (w[2] == 'off' && off ? 0 : int.tryParse(w[2]));
+      if (v == null || !((v == 0 && off) || (v >= lo && v <= hi))) {
+        say('err set $k must be $lo-$hi${off ? ' (or 0 = off)' : ''}');
+        return;
+      }
+      numbers[k] = (v, lo, hi, rec, off);
+      say('ok set $k $v');
+      if (k == 'sender_limit' && v == 0) say('log warning: sender_limit 0: no per-sender limit');
+    } else if (tags.containsKey(k)) {
+      tags[k] = w[2] == 'default' ? _tagDefaults[k]! : w[2];
+      say('ok set $k ${tags[k]}');
+    } else {
+      say('err set unknown setting $k (type set for the list)');
+      return;
+    }
+    _settingLine(k);
+  }
 
   void say(String line) => push(RemoteUuids.output, utf8.encode(line));
 
@@ -268,13 +327,17 @@ class FakeEsp32Bridge extends FakeRadio {
     final w = line.split(' ');
     switch (w[0]) {
       case 'status':
-        say('hello meshbridge-ble proto=1 fw=0.1.0 hw=nrf52840${mode != null ? ' mode=$mode' : ''}');
+        say(
+          'hello meshbridge-ble proto=1 fw=0.1.0 hw=nrf52840${mode != null ? ' mode=$mode' : ''}'
+          '${hasSettings ? ' set=1' : ''}',
+        );
         say('radio mt ready addr=$mtAddr pin=${mtPin ? 'set' : 'none'} name=Meshtastic_ab12 pin_wait=0');
         say(_radioLine('mc', mcState));
         for (final p in pairs) {
           say('chan $p');
         }
         say('chan-end ${pairs.length}');
+        if (hasSettings) _settings();
         say('stats tomt=3 tomc=4 dropped=1 heap=200000 up=3700 pairing=0 boot=power_dip');
       case 'scan':
         say('scan started ${w[1]}s');
@@ -318,6 +381,8 @@ class FakeEsp32Bridge extends FakeRadio {
           say('chan $p');
         }
         say('chan-end ${pairs.length}');
+      case 'set' when hasSettings:
+        _set(w);
       case 'mode' when mode != null && w.length > 1:
         if (w[1] != mode) {
           // Like the firmware: forget the second radio, reset pairs, restart.

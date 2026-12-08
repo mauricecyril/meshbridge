@@ -422,7 +422,7 @@ class MeshtasticLink : public RadioLink {
 
   bool send(uint8_t channel, const char *text) {
     uint8_t buf[300];
-    size_t n = mtEncodeText(buf, sizeof(buf), text, strlen(text), channel, hwRandom() | 1, MT_HOP_LIMIT);
+    size_t n = mtEncodeText(buf, sizeof(buf), text, strlen(text), channel, hwRandom() | 1, (uint8_t)relayValue(TUN_HOP_LIMIT));
     return sendRaw(buf, n);
   }
 
@@ -560,7 +560,7 @@ class MeshCoreLink : public RadioLink {
   MeshCoreLink() : RadioLink(RADIO_MC, MC_SERVICE) {}
 
   bool send(uint8_t channel, const char *text) {
-    uint8_t buf[8 + MAX_BYTES_MC];
+    uint8_t buf[8 + TUN_MAX_BYTES_MC];
     size_t n = mcEncodeSendChannel(buf, sizeof(buf), channel, clock(), text, strlen(text));
     return writeOrFail(buf, n);
   }

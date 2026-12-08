@@ -186,7 +186,8 @@ void main() {
       });
       expect(c.tagFromMeshcore, '[MC]'); // empty tag would disable loop prevention
       expect(c.senderLimitPerMin, 60);
-      expect(c.dedupeSeconds, 0);
+      // Negative is a mistake, not "off": the default keeps duplicate protection on.
+      expect(c.dedupeSeconds, 600);
       expect(c.channels, [const ChannelPair(meshcore: 2, meshtastic: 1)]);
     });
     test('round trips', () {
@@ -199,6 +200,49 @@ void main() {
       expect(back.tagFromMeshcore, '<<');
       expect(back.relayBacklog, isTrue);
       expect(back.channels, c.channels);
+    });
+
+    test('every setting is stored, and unsafe values never turn a protection off', () {
+      const c = BridgeConfig(
+        tagFromMeshtasticA: '<A>',
+        tagFromMeshtasticB: '<B>',
+        maxNameChars: 12,
+        maxBytesMeshcore: 100,
+        maxBytesMeshtastic: 150,
+        sendGapMeshcoreMs: 5000,
+        sendGapMeshtasticMs: 4000,
+        senderLimitPerMin: 0,
+        dedupeSeconds: 0,
+        passthroughPerMin: 30,
+      );
+      final back = BridgeConfig.fromJson(c.toJson());
+      expect(
+        (back.tagFromMeshtasticA, back.tagFromMeshtasticB, back.maxNameChars, back.maxBytesMeshcore),
+        ('<A>', '<B>', 12, 100),
+      );
+      expect((back.maxBytesMeshtastic, back.sendGapMeshcoreMs, back.sendGapMeshtasticMs), (150, 5000, 4000));
+      expect((back.senderLimitPerMin, back.dedupeSeconds, back.passthroughPerMin), (0, 0, 30)); // 0 = off, on purpose
+
+      final bad = BridgeConfig.fromJson({
+        'send_gap_meshtastic_ms': 0, // no pause at all would flood the mesh
+        'send_gap_meshcore_ms': -1,
+        'max_bytes_meshtastic': 9999,
+        'max_name_chars': 1,
+        'passthrough_limit_per_min': 0,
+        'sender_limit_per_min': -3,
+        'tag_from_meshtastic_a': '[X]',
+        'tag_from_meshtastic_b': '[X]', // the same tag twice could not tell the directions apart
+        'tag_from_meshcore': '[Y]',
+        'tag_from_meshtastic': '[Y]',
+      });
+      expect(bad.sendGapMeshtasticMs, 1000);
+      expect(bad.sendGapMeshcoreMs, 3000);
+      expect(bad.maxBytesMeshtastic, 228);
+      expect(bad.maxNameChars, 4);
+      expect(bad.passthroughPerMin, 1);
+      expect(bad.senderLimitPerMin, 6);
+      expect((bad.tagFromMeshtasticA, bad.tagFromMeshtasticB), ('[MTA]', '[MTB]'));
+      expect((bad.tagFromMeshcore, bad.tagFromMeshtastic), ('[MC]', '[MT]'));
     });
   });
 }

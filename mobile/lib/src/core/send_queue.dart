@@ -21,7 +21,10 @@ typedef SendFn = Future<bool> Function(Outgoing msg);
 class SendQueue {
   final SendFn _send;
   final bool Function() _isReady;
-  final Duration gap;
+
+  /// Shortest time between two sends. May be changed while running (a
+  /// settings change); the next send uses the new value.
+  Duration gap;
   final int maxItems;
   final int maxAgeMs;
   final int maxAttempts;

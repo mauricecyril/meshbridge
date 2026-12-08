@@ -8,7 +8,8 @@ If you change a rule, change it here first, then in every implementation, and ad
 | Version | Where the rules live |
 |---|---|
 | Python bridge | `bridge/meshbridge.py`: `Bridge.on_mc_channel`, `Bridge.on_mt_text`, `Bridge.should_drop`, `split_utf8`, `clean`; passthrough: `Bridge.passthrough_drop` |
-| ESP32 sketch | `esp32/meshbridge_esp32/meshbridge_esp32.ino`: `onMeshCoreChannelText`, `onMeshtasticPacket`, `shouldDrop`, `sanitize` |
+| Bridge board (ESP32 / nRF52840, Bluetooth) | `esp32/meshbridge_ble/bridge.cpp`: `accept`, `relayFromMeshCore`, `relayFromMeshtastic`; limits and settings: `bridge_logic.h` (`SenderLimiter`, `Deduper`), `settings.h` (`TUNABLES`) |
+| ESP32 sketch (wired) | `esp32/meshbridge_esp32/meshbridge_esp32.ino`: `onMeshCoreChannelText`, `onMeshtasticPacket`, `accept`, `sanitize` |
 | Phone app | `mobile/lib/` (see `mobile/README.md`, "How it works") |
 
 Two modes use the same rules: **MeshCore ⇄ Meshtastic** (the default, described below) and
@@ -37,9 +38,14 @@ A message is relayed only if **all** of these are true:
 | 1 | Empty after cleaning → drop | nothing to say |
 | 2 | Text contains either tag (`[MC]` or `[MT]` by default) → drop | it was already relayed by a bridge: loop protection |
 | 3 | Text starts with an `ignore_prefixes` entry → drop | keep bot commands local |
-| 4 | Same source + same sender + same normalised text within `dedupe_seconds` (600) → drop | repeats and re-deliveries |
-| 5 | Sender has sent `sender_limit_per_min` (6) messages in the last 60 s → drop | flood protection |
+| 4 | Same source + same sender + same normalised text within `dedupe_seconds` (600; 0 = off) → drop | repeats and re-deliveries |
+| 5 | Sender has had `sender_limit_per_min` (6; 0 = off) messages relayed in the last minute → drop. A message dropped here is not remembered by rule 4, so it can be sent again later | flood protection |
 | 6 | (MeshCore, at start-up) messages queued while the bridge was offline → drop, unless `relay_backlog = true` | no replay bursts after a restart |
+
+The per-sender limit counts per source mesh and sender (MeshCore: the sender name; Meshtastic:
+the node number). The Python bridge and the app use a sliding 60 s window; the firmware uses a
+fixed one-minute window per sender (32 senders tracked; a new sender takes the slot whose minute
+started longest ago), which can let through up to twice the limit across a window boundary.
 
 "Normalised" means: whitespace collapsed to single spaces, lower-cased. The dedupe key includes
 the source mesh and the sender, so two different people both saying "ok" are both relayed.
@@ -89,32 +95,47 @@ Python bridge and phone app **split** long text:
 - pack whole words into each part; hard-cut a word only if it alone is longer than a part,
   never inside a UTF-8 character;
 - append ` (i/n)` to every part;
-- at most **9 parts**; if more would be needed, the 9th part ends with `…` and the rest is dropped.
+- at most **9 parts** (Python: `max_parts`, 1–9); if more would be needed, the last part ends
+  with `…` and the rest is dropped.
 
 The ESP32 sketch **truncates** to the budget instead of splitting (on a UTF-8 character boundary).
 
 ## 6. Sending
 
-- One transmission per `send_gap_*` seconds per radio (MeshCore 3 s, Meshtastic 2 s, minimum 1 s).
-- Outgoing queues are bounded (Python 50, ESP32 8 per direction). When full, new messages are
-  dropped, never blocked.
+- One transmission per `send_gap_*` seconds per radio (MeshCore 3 s, Meshtastic 2 s, minimum 1 s;
+  bridge board `gap_mc` / `gap_mt`).
+- Outgoing queues are bounded (Python `queue_size`, default 50; app 50; ESP32 8 per direction).
+  When full, new messages are dropped, never blocked.
 - Meshtastic: broadcast (`to = 0xFFFFFFFF`) on the paired channel slot, no ACK requested.
 - MeshCore: channel message (`CMD_SEND_CHANNEL_TXT_MSG`) on the paired slot.
 
 ## 7. Configuration limits
 
-Numbers outside these ranges are clamped (and logged). The two tags must be non-empty and
-different, or the bridge refuses to start.
+Every bridge enforces the same ranges, so no setting can switch off loop protection or remove
+the pause between transmissions. Python: numbers outside the range are clamped and logged, a
+negative number is replaced by the default (it is a typo, not "off"), and `true`/`false` where a
+number belongs stops the bridge. Bridge board and app: out-of-range values are refused when
+typed and replaced by the recommended value if found in storage. The two tags of a mode must be
+non-empty and different, or the Python bridge refuses to start (board and app refuse the change).
+Recommended values and the warnings each bridge shows: [README, section 8](../README.md#8-all-settings).
 
-| Setting | Range |
-|---|---|
-| `max_bytes_meshcore` | 40–160 |
-| `max_bytes_meshtastic` | 40–228 |
-| `send_gap_meshcore`, `send_gap_meshtastic` | 1–60 s |
-| `dedupe_seconds` | 0–86400 |
-| `max_name_chars` | 4–40 |
-| `sender_limit_per_min` | 0–60 (0 = off) |
-| channel slots | 0–7 |
+| Setting (Python / board `set` name) | Range | Recommended |
+|---|---|---|
+| `max_bytes_meshcore` / `bytes_mc` | 40–160 | 130 |
+| `max_bytes_meshtastic` / `bytes_mt` | 40–228 | 200 |
+| `send_gap_meshcore` / `gap_mc`, `send_gap_meshtastic` / `gap_mt` | 1–60 s | 3 s, 2 s |
+| `dedupe_seconds` / `dedupe_min` | 0–86400 s / 0–1440 min (0 = off) | 600 s |
+| `max_name_chars` / `name_bytes` | 4–40 | 20 |
+| `sender_limit_per_min` / `sender_limit` | 0–60 (0 = off) | 6 |
+| `passthrough_limit_per_min` / `pt_limit` | 1–120 | 20 |
+| `queue_size` (Python only; board 8, app 50) | 5–200 | 50 |
+| `max_parts` (Python only; app 9, board cuts) | 1–9 | 9 |
+| `hop_limit` (board only; others use the radio's own) | 1–7 | 3 |
+| tags (board and app: 2–8 printable characters, no spaces) | the two of a mode different | `[MC]` `[MT]` `[MTA]` `[MTB]` |
+| channel slots | 0–7 (MeshCore 0–39) | |
+
+Encrypted passthrough remembers packets for `max(dedupe, 600 s)` on every bridge, whatever the
+dedupe setting, so a packet crosses once where the meshes overlap.
 
 ## 8. Privacy
 
@@ -170,7 +191,7 @@ encrypted packets between the radios through their MQTT client proxy (`ServiceEn
 | 5 | Same `from` + packet `id` already passed (either direction, `max(dedupe_seconds, 600)` s) → drop | where the meshes overlap, a packet crosses once |
 | 6 | Channel id `PKI` (direct message): only if `passthrough_dms`, `to` is a single node that is not a bridge radio, heard over the air on the **other** radio and not on this one | a DM crosses only towards its recipient |
 | 7 | Other channel ids: only those of a channel pair (in that direction) whose two slots have the same name and key | the same channel on both meshes; other pairs stay tagged text |
-| 8 | `sender_limit_per_min` per original sender, `passthrough_limit_per_min` per direction → drop | airtime |
+| 8 | `sender_limit_per_min` per original sender, `passthrough_limit_per_min` per direction (board: `sender_limit`, `pt_limit`) → drop | airtime |
 
 A passed channel pair is not also relayed as text. Before a DM goes to the other radio, that
 radio is given the sender's public key with `AdminMessage.add_contact` if it doesn't know it (it

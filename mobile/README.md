@@ -336,20 +336,32 @@ Long messages are split into numbered parts, `(1/3)`, `(2/3)`… (at most 9).
 
 ### Settings
 
-| Setting | Default | Meaning |
-|---|---|---|
-| Tag on messages from MeshCore / Meshtastic | `[MC]` / `[MT]` | Added in front of relayed text, and used to recognise text that was already relayed so it is never relayed back (loop prevention). Must differ. |
-| Use Meshtastic long names | off | Use the long node name instead of the 4-character short name. |
-| Max relays per sender per minute | 6 | Flood protection per sender; 0 disables. |
-| Ignore repeats for (minutes) | 10 | The same sender sending the same text is relayed once in this window. |
-| Do not relay messages starting with | (none) | E.g. `! /` to keep bot commands local. |
-| Relay messages stored while disconnected | off | Radios store messages heard while no phone is connected. Off: these are skipped so old messages are not suddenly re-broadcast. |
+Open **Settings** (gear icon). Every number shows its recommended value and allowed range;
+a value outside the range is refused (Save tells you which one), and an allowed value that can
+cause trouble shows an orange warning. The reset icon puts every field back to recommended.
+Changes apply as soon as you save, also while bridging.
 
-Fixed limits: 200 bytes per Meshtastic message part; 130 bytes per MeshCore
-part (less if your MeshCore radio has a long name, because MeshCore counts the
-name it adds against its 160-byte limit); 2 s between Meshtastic sends and 3 s
-between MeshCore sends to protect airtime; at most 50 messages waiting per
-radio, and anything waiting longer than 5 minutes is dropped.
+| Setting | Recommended | Allowed | Warning when | Meaning |
+|---|---|---|---|---|
+| Per-sender limit | 6 a minute | 0-60 (0 = off) | off, or over 20 | Most messages relayed from one person in a minute (encrypted passthrough too). Stops one person or a stuck node from flooding the other mesh. |
+| Ignore repeats for | 10 min | 0-1440 min (0 = off) | off | The same sender sending the same text is relayed once in this window. |
+| Passthrough limit (Meshtastic ⇄ Meshtastic) | 20 a minute | 1-120 | under 5, over 40 | Encrypted passthrough packets a minute each way. |
+| Tags on messages from MeshCore / Meshtastic (A / B) | `[MC]` / `[MT]` (`[MTA]` / `[MTB]`) | 2-8 characters, no spaces, the two different | any change | Added in front of relayed text, and used to recognise text that was already relayed so it is never relayed back (loop prevention). Other bridges on the same meshes must use the same tags. |
+| Pause between Meshtastic / MeshCore sends | 2 s / 3 s | 1-60 s | under 2 s / 3 s, over 30 s | Protects shared airtime. |
+| Longest message into Meshtastic | 200 bytes | 40-228 | under 80, over 200 | Longer text is split into numbered parts (at most 9). |
+| Longest message into MeshCore | 130 bytes | 40-160 | under 80, over 130 | Lowered automatically if your MeshCore radio has a long name (MeshCore counts the name it adds against its 160-byte limit). |
+| Longest sender name | 20 | 4-40 | under 8, over 24 | Names are cut to this. |
+| Use Meshtastic long names | off | | | Long node name instead of the 4-character short name. |
+| Do not relay messages starting with | (none) | | | E.g. `! /` to keep bot commands local. |
+| Relay messages stored while disconnected | off | | | Radios store messages heard while no phone is connected. Off: these are skipped so old messages are not suddenly re-broadcast. |
+
+Fixed: at most 50 messages waiting per radio, and anything waiting longer than 5 minutes is
+dropped; Meshtastic messages use the radio's own hop limit.
+
+The **Bridge board** screen has a **Relay settings** card for the board's own settings (the
+same ones, plus the board's hop limit and self-restart time): tap one to change it. The board
+checks the value again and keeps it in flash. See
+[docs/esp32-ble.md](../docs/esp32-ble.md#relay-settings).
 
 ### Android and iOS in the background
 

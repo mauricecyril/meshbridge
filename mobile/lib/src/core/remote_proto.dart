@@ -129,6 +129,9 @@ class RemoteHello extends RemoteLine {
   /// older firmware that does not have it.
   final Passthrough? passthrough;
 
+  /// True if the firmware has the "set" command (relay settings).
+  final bool hasSettings;
+
   const RemoteHello(
     this.protocol,
     this.firmware, [
@@ -138,6 +141,7 @@ class RemoteHello extends RemoteLine {
     this.signedOnly = false,
     this.mode,
     this.passthrough,
+    this.hasSettings = false,
   ]);
 
   /// [chip] the way people write it, e.g. "ESP32-S3" or "nRF52840".
@@ -340,6 +344,41 @@ class RemoteError extends RemoteLine {
   const RemoteError(this.command, this.message);
 }
 
+/// `setting <name> <value> min=.. max=.. rec=.. off=0|1` (a number) or
+/// `setting <name> <tag> rec=<tag> tag=1` (a tag): one relay setting of the
+/// bridge board, its allowed range and recommended value.
+class RemoteSetting extends RemoteLine {
+  final String key;
+
+  /// The number, for a number setting (null for a tag).
+  final int? number;
+
+  /// The text, for a tag (null for a number).
+  final String? tag;
+  final int min, max;
+  final String recommended;
+
+  /// 0 is also allowed and means "off".
+  final bool zeroOff;
+  const RemoteSetting(
+    this.key, {
+    this.number,
+    this.tag,
+    this.min = 0,
+    this.max = 0,
+    required this.recommended,
+    this.zeroOff = false,
+  });
+
+  bool get isTag => tag != null;
+}
+
+/// `setting-end <count>`: the end of a list of [RemoteSetting] lines.
+class RemoteSettingEnd extends RemoteLine {
+  final int count;
+  const RemoteSettingEnd(this.count);
+}
+
 /// Free text for the activity log (also used for anything unrecognised).
 class RemoteLog extends RemoteLine {
   final String text;
@@ -397,6 +436,9 @@ Map<String, String> _keyValues(Iterable<String> words) => {
 
 int _int(String? s) => int.tryParse(s ?? '') ?? 0;
 
+final _settingKey = RegExp(r'^[a-z][a-z0-9_]{0,23}$');
+final _tagPattern = RegExp(r'^[!-~]{2,8}$');
+
 String? _dash(String? s) => (s == null || s == '-' || s.isEmpty) ? null : s;
 
 Direction? _direction(String s) => switch (s) {
@@ -430,7 +472,28 @@ RemoteLine parseRemoteLine(String line) {
         kv['signed'] == '1',
         BridgeMode.parse(kv['mode']),
         kv.containsKey('pt') ? Passthrough.parse(kv['pt']) : null,
+        kv['set'] == '1',
       );
+    case 'setting' when words.length >= 3 && _settingKey.hasMatch(words[1]):
+      final kv = _keyValues(words.skip(3));
+      if (kv['tag'] == '1') {
+        final rec = kv['rec'] ?? '';
+        if (_tagPattern.hasMatch(words[2])) return RemoteSetting(words[1], tag: words[2], recommended: rec);
+      } else {
+        final v = int.tryParse(words[2]), lo = int.tryParse(kv['min'] ?? ''), hi = int.tryParse(kv['max'] ?? '');
+        if (v != null && lo != null && hi != null && v >= 0 && lo >= 0 && hi >= lo && hi <= 65535) {
+          return RemoteSetting(
+            words[1],
+            number: v,
+            min: lo,
+            max: hi,
+            recommended: kv['rec'] ?? '',
+            zeroOff: kv['off'] == '1',
+          );
+        }
+      }
+    case 'setting-end':
+      return RemoteSettingEnd(words.length > 1 ? _int(words[1]) : 0);
     case 'passthrough' when words.length >= 2:
       final kv = _keyValues(words.skip(2));
       return RemotePassthrough(
@@ -585,6 +648,28 @@ class RemoteCommand {
 
   /// Encrypted passthrough (Meshtastic-to-Meshtastic): off, channels or all.
   static Uint8List setPassthrough(Passthrough p) => _line('passthrough ${p.word}');
+
+  /// List the relay settings ("setting" lines, then "setting-end").
+  static Uint8List listSettings() => _line('set');
+
+  /// Change one relay setting. [value] is a whole number (or "off" where 0
+  /// means off) or, for a tag, 2-8 printable characters without spaces.
+  static Uint8List setSetting(String key, String value) {
+    if (!_settingKey.hasMatch(key)) throw ArgumentError.value(key, 'key');
+    if (!RegExp(r'^(\d{1,5}|off)$').hasMatch(value) && !_tagPattern.hasMatch(value)) {
+      throw ArgumentError.value(value, 'value');
+    }
+    return _line('set $key $value');
+  }
+
+  /// One relay setting back to the recommended value.
+  static Uint8List resetSetting(String key) {
+    if (!_settingKey.hasMatch(key)) throw ArgumentError.value(key, 'key');
+    return _line('set $key default');
+  }
+
+  /// Every relay setting and tag back to the recommended values.
+  static Uint8List resetAllSettings() => _line('set defaults');
 
   /// Pair with the radio again from scratch, right now.
   static Uint8List pair(RemoteRadioId r) => _line('pair ${r.tag}');

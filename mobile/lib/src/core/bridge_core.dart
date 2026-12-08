@@ -151,33 +151,41 @@ class BridgeConfig {
     BridgeMode? mode,
     String? tagFromMeshcore,
     String? tagFromMeshtastic,
+    String? tagFromMeshtasticA,
+    String? tagFromMeshtasticB,
     bool? meshtasticLongNames,
+    int? maxNameChars,
+    int? maxBytesMeshcore,
+    int? maxBytesMeshtastic,
+    int? sendGapMeshcoreMs,
+    int? sendGapMeshtasticMs,
     int? senderLimitPerMin,
     int? dedupeSeconds,
     bool? relayBacklog,
     List<String>? ignorePrefixes,
     List<ChannelPair>? channels,
     Passthrough? passthrough,
+    int? passthroughPerMin,
   }) =>
       BridgeConfig(
         mode: mode ?? this.mode,
         tagFromMeshcore: tagFromMeshcore ?? this.tagFromMeshcore,
         tagFromMeshtastic: tagFromMeshtastic ?? this.tagFromMeshtastic,
-        tagFromMeshtasticA: tagFromMeshtasticA,
-        tagFromMeshtasticB: tagFromMeshtasticB,
+        tagFromMeshtasticA: tagFromMeshtasticA ?? this.tagFromMeshtasticA,
+        tagFromMeshtasticB: tagFromMeshtasticB ?? this.tagFromMeshtasticB,
         meshtasticLongNames: meshtasticLongNames ?? this.meshtasticLongNames,
-        maxNameChars: maxNameChars,
-        maxBytesMeshcore: maxBytesMeshcore,
-        maxBytesMeshtastic: maxBytesMeshtastic,
-        sendGapMeshcoreMs: sendGapMeshcoreMs,
-        sendGapMeshtasticMs: sendGapMeshtasticMs,
+        maxNameChars: maxNameChars ?? this.maxNameChars,
+        maxBytesMeshcore: maxBytesMeshcore ?? this.maxBytesMeshcore,
+        maxBytesMeshtastic: maxBytesMeshtastic ?? this.maxBytesMeshtastic,
+        sendGapMeshcoreMs: sendGapMeshcoreMs ?? this.sendGapMeshcoreMs,
+        sendGapMeshtasticMs: sendGapMeshtasticMs ?? this.sendGapMeshtasticMs,
         senderLimitPerMin: senderLimitPerMin ?? this.senderLimitPerMin,
         dedupeSeconds: dedupeSeconds ?? this.dedupeSeconds,
         relayBacklog: relayBacklog ?? this.relayBacklog,
         ignorePrefixes: ignorePrefixes ?? this.ignorePrefixes,
         channels: channels ?? this.channels,
         passthrough: passthrough ?? this.passthrough,
-        passthroughPerMin: passthroughPerMin,
+        passthroughPerMin: passthroughPerMin ?? this.passthroughPerMin,
       );
 
   /// The settings for [newMode]: the channel pairs start over with primary
@@ -189,13 +197,21 @@ class BridgeConfig {
         'mode': mode.word,
         'tag_from_meshcore': tagFromMeshcore,
         'tag_from_meshtastic': tagFromMeshtastic,
+        'tag_from_meshtastic_a': tagFromMeshtasticA,
+        'tag_from_meshtastic_b': tagFromMeshtasticB,
         'meshtastic_long_names': meshtasticLongNames,
+        'max_name_chars': maxNameChars,
+        'max_bytes_meshcore': maxBytesMeshcore,
+        'max_bytes_meshtastic': maxBytesMeshtastic,
+        'send_gap_meshcore_ms': sendGapMeshcoreMs,
+        'send_gap_meshtastic_ms': sendGapMeshtasticMs,
         'sender_limit_per_min': senderLimitPerMin,
         'dedupe_seconds': dedupeSeconds,
         'relay_backlog': relayBacklog,
         'ignore_prefixes': ignorePrefixes,
         'channels': [for (final c in channels) c.toJson()],
         'passthrough': passthrough.word,
+        'passthrough_limit_per_min': passthroughPerMin,
       };
 
   static BridgeConfig fromJson(Map<String, Object?> j) {
@@ -205,7 +221,23 @@ class BridgeConfig {
       return s.isEmpty ? def : s; // an empty tag would disable loop prevention
     }
 
-    int clampInt(Object? v, int def, int lo, int hi) => v is int ? v.clamp(lo, hi) : def;
+    // Out of range: clamped. Not a whole number, or negative (a mistake,
+    // not "as low as possible"): the default, so a corrupted preference can't
+    // turn a protection off. 0 only where it means "off" ([zeroOff]).
+    int clampInt(Object? v, int def, int lo, int hi, {bool zeroOff = false}) {
+      if (v is! int || v < 0) return def;
+      if (v == 0 && zeroOff) return 0;
+      return v.clamp(lo, hi);
+    }
+
+    // The two tags of a mode must differ (they say where a relay came from):
+    // if they don't, both go back to the standard ones.
+    var tagMc = tag(j['tag_from_meshcore'], d.tagFromMeshcore);
+    var tagMt = tag(j['tag_from_meshtastic'], d.tagFromMeshtastic);
+    if (tagMc == tagMt) (tagMc, tagMt) = (d.tagFromMeshcore, d.tagFromMeshtastic);
+    var tagA = tag(j['tag_from_meshtastic_a'], d.tagFromMeshtasticA);
+    var tagB = tag(j['tag_from_meshtastic_b'], d.tagFromMeshtasticB);
+    if (tagA == tagB) (tagA, tagB) = (d.tagFromMeshtasticA, d.tagFromMeshtasticB);
 
     final mode = BridgeMode.parse(j['mode'] as String?) ?? BridgeMode.meshcoreMeshtastic;
     final rawChannels = j['channels'];
@@ -217,11 +249,18 @@ class BridgeConfig {
     final rawPrefixes = j['ignore_prefixes'];
     return BridgeConfig(
       mode: mode,
-      tagFromMeshcore: tag(j['tag_from_meshcore'], d.tagFromMeshcore),
-      tagFromMeshtastic: tag(j['tag_from_meshtastic'], d.tagFromMeshtastic),
+      tagFromMeshcore: tagMc,
+      tagFromMeshtastic: tagMt,
+      tagFromMeshtasticA: tagA,
+      tagFromMeshtasticB: tagB,
       meshtasticLongNames: j['meshtastic_long_names'] == true,
-      senderLimitPerMin: clampInt(j['sender_limit_per_min'], d.senderLimitPerMin, 0, 60),
-      dedupeSeconds: clampInt(j['dedupe_seconds'], d.dedupeSeconds, 0, 86400),
+      maxNameChars: clampInt(j['max_name_chars'], d.maxNameChars, 4, 40),
+      maxBytesMeshcore: clampInt(j['max_bytes_meshcore'], d.maxBytesMeshcore, 40, 160),
+      maxBytesMeshtastic: clampInt(j['max_bytes_meshtastic'], d.maxBytesMeshtastic, 40, 228),
+      sendGapMeshcoreMs: clampInt(j['send_gap_meshcore_ms'], d.sendGapMeshcoreMs, 1000, 60000),
+      sendGapMeshtasticMs: clampInt(j['send_gap_meshtastic_ms'], d.sendGapMeshtasticMs, 1000, 60000),
+      senderLimitPerMin: clampInt(j['sender_limit_per_min'], d.senderLimitPerMin, 1, 60, zeroOff: true),
+      dedupeSeconds: clampInt(j['dedupe_seconds'], d.dedupeSeconds, 1, 86400, zeroOff: true),
       relayBacklog: j['relay_backlog'] == true,
       ignorePrefixes: [
         if (rawPrefixes is List)
@@ -230,6 +269,7 @@ class BridgeConfig {
       ],
       channels: rawChannels is List ? channels : d.channels,
       passthrough: Passthrough.parse(j['passthrough']),
+      passthroughPerMin: clampInt(j['passthrough_limit_per_min'], d.passthroughPerMin, 1, 120),
     );
   }
 }

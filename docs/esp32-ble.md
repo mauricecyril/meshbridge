@@ -446,7 +446,7 @@ Replies are `ok <command>` or `err <command> <reason>`, plus data lines.
 | Command | What it does |
 |---|---|
 | `help` | list commands |
-| `status` | `hello` (with `mode=mc-mt` or `mode=mt-mt`, and `pt=off\|channels\|all`), both `radio` lines, every `chan` pair, `chan-end`, the `passthrough` line and one `ptchan` line per pair, `stats` (counters, free memory, uptime, pairing window, `boot=` reason for the last start) |
+| `status` | `hello` (with `mode=mc-mt` or `mode=mt-mt`, `pt=off\|channels\|all`, and `set=1` on firmware with relay settings), both `radio` lines, every `chan` pair, `chan-end`, the `passthrough` line and one `ptchan` line per pair, the `setting` lines and `setting-end`, `stats` (counters, free memory, uptime, pairing window, `boot=` reason for the last start) |
 | `mode` / `mode <mc-mt\|mt-mt>` | show / change what is bridged: MeshCore ⇄ Meshtastic, or two Meshtastic radios. Changing it forgets the radio in the `mc` slot, resets the pairs to `0 0 both` and restarts. In `mt-mt` the `mt` slot is Meshtastic radio A and the `mc` slot radio B; `a` / `b` and the directions `a2b` / `b2a` are accepted too, and `chan add` takes radio B's slot (0-7) first. See [meshtastic-to-meshtastic.md](meshtastic-to-meshtastic.md) |
 | `scan [seconds]` | bridge scans for Meshtastic / MeshCore radios (1–30 s, default 10); prints `found <address> <mt\|mc> <rssi> <name>` then `scan done` |
 | `radio <mt\|mc> <address> [pin]` | choose a radio (and its 6-digit PIN). Changing the address forgets the old radio's pairing and PIN |
@@ -458,6 +458,9 @@ Replies are `ok <command>` or `err <command> <reason>`, plus data lines.
 | `chan add <mc 0-39> <mt 0-7> [both\|mc2mt\|mt2mc]` | bridge a channel pair (default both ways; same pair again changes its direction) |
 | `chan del <mc> <mt>` / `chan clear` | remove one / all pairs |
 | `passthrough` / `passthrough <off\|channels\|all>` | show / set encrypted passthrough (`mt-mt` mode only; saved). `channels`: pairs whose two slots hold the same channel (name and key) cross as the original encrypted packets; `all`: also direct messages. The first time, both radios get MQTT-through-the-client and channel uplink/downlink turned on and restart once. Replies with `passthrough <setting> state=<off\|waiting\|setting_up\|on\|error> why=<reason> a2b=<n> b2a=<n>`, then `ptchan <B slot> <A slot> encrypted\|text` per pair. See [meshtastic-to-meshtastic.md](meshtastic-to-meshtastic.md#8-encrypted-passthrough-channels-and-direct-messages) |
+| `set` | list the relay settings: `setting <name> <value> min=<n> max=<n> rec=<n> off=<0\|1>` per number (`off=1`: 0 is also allowed and means off), `setting <name> <tag> rec=<tag> tag=1` per tag, then `setting-end <count>`. See [Relay settings](#relay-settings) |
+| `set <name> <value>` | change one (saved, used at once). `off` = 0 where that is allowed. Refused outside the allowed range (`err set sender_limit must be 1-60 (or 0 = off)`); allowed but risky values are kept and followed by `log warning: …`. The new `setting` line goes to the console and the app |
+| `set <name> default` / `set <name> config` / `set defaults` | one setting back to the recommended value / to the `config.h` value; every relay setting and tag back to recommended |
 | `reconnect [mt\|mc]` | drop and redo the radio connection(s), keeping pairings |
 | `pairing` | open the phone pairing window for 2 minutes |
 | `passkey` | show the phone passkey (**USB console only**) |
@@ -477,6 +480,60 @@ message text), `chan …`/`chan-end` after a change.
 `radio` line fields: state (`off`, `waiting`, `searching`, `connecting`, `pairing`, `setup`,
 `ready`), `addr`, `pin=set|none` (the PIN itself is never shown), `name` (advertised name, made
 safe), `pin_wait=1` while waiting for a typed PIN.
+
+### Relay settings
+
+How the bridge relays (flood limit, pauses, message sizes, tags...) can be changed without
+re-flashing: in the app (*Bridge board* → **Relay settings**, tap a setting) or on the USB
+console with `set`. Changes are saved in flash and used at once. `config.h` only gives the
+values a freshly flashed or factory-reset bridge starts with (`SENDER_LIMIT_PER_MIN` and the
+others in its "Relay settings" block). A firmware update keeps your values; editing `config.h`
+and re-flashing makes `config.h` win again, as for every other setting (section 5).
+
+| `set` name | What | Recommended | Allowed | Warning when |
+|---|---|---|---|---|
+| `sender_limit` | messages a minute relayed from one sender (applies to encrypted passthrough too) | 6 | 0-60, 0 = no limit | 0, or over 20 |
+| `dedupe_min` | the same sender + text is relayed once in this many minutes | 10 | 0-1440, 0 = off | 0 |
+| `gap_mt` | seconds between transmissions on a Meshtastic radio (both radios in `mt-mt`) | 2 | 1-60 | under 2, over 30 |
+| `gap_mc` | seconds between transmissions on the MeshCore radio | 3 | 1-60 | under 3, over 30 |
+| `bytes_mt` | longest relayed text into Meshtastic (longer is cut) | 200 | 40-228 | under 80, over 200 |
+| `bytes_mc` | longest relayed text into MeshCore (longer is cut) | 130 | 40-160 | under 80, over 130 |
+| `name_bytes` | sender names are cut to this many bytes | 20 | 4-40 | under 8, over 24 |
+| `hop_limit` | hop limit of what the bridge sends into Meshtastic | 3 | 1-7 | under 2, over 3 |
+| `pt_limit` | encrypted passthrough packets a minute, each direction | 20 | 1-120 | under 5, over 40 |
+| `stuck_reboot` | restart when a chosen radio stays unreachable this many minutes | 60 | 0 or 10-1440, 0 = never | 0 |
+| `tag_from_mc`, `tag_from_mt` | tags on text into Meshtastic / into MeshCore | `[MC]`, `[MT]` | 2-8 printable characters, no spaces; the two must differ | any change |
+| `tag_from_mta`, `tag_from_mtb` | `mt-mt` mode: tags on text from radio A / from radio B | `[MTA]`, `[MTB]` | as above | any change |
+
+Examples:
+
+```
+set sender_limit 10      # allow 10 messages a minute per person
+set sender_limit off     # no per-sender limit (warned: one person can flood the other mesh)
+set gap_mt default       # back to the recommended 2 s
+set defaults             # every relay setting and tag back to recommended
+```
+
+What the warnings mean, and what the limits protect:
+
+- **Per-sender limit.** Stops one person, a bot or a stuck node from filling the other mesh.
+  Only the queue (8 messages a direction) and the send pause remain without it.
+- **Send pauses** protect shared airtime; there is no 0, so the bridge can never transmit
+  back to back.
+- **Message sizes**: MeshCore puts the bridge radio's name in front and cuts the whole at 160
+  bytes, so above 130 the end of a message can be lost if the radio's name is long.
+- **Tags** are what stops relay loops: every bridge drops text that carries one of its tags or
+  one of the four standard ones. Another bridge with *different* custom tags does not recognise
+  yours, so two bridges on the same meshes must use the same tags.
+- **Encrypted passthrough** always remembers packets for at least 10 minutes, whatever
+  `dedupe_min` says, so a packet crosses once where the meshes overlap.
+
+**Not changeable over Bluetooth, on purpose** (only in `config.h`, then re-flash): the phone
+passkey's `config.h` value, `PAIRING_WINDOW_SECONDS`, `PAIR_BUTTON_PIN`, `ENABLE_BLE_CONTROL`,
+`ENABLE_SERIAL_CONSOLE`, `OTA_CONFIRM_MINUTES`, `OTA_OWNER_MINUTES` and
+`LOW_HEAP_REBOOT_BYTES`. Changing them from a phone could switch off a protection or lock you
+out of the board (for example turning the Bluetooth control off from the app). The passkey
+itself can be changed with `passkey <123456>`.
 
 ### Failure codes
 
@@ -660,9 +717,11 @@ counters), at the top of the serial console, and as `boot=` in the `stats` line:
 
 **Last-resort self-restarts** (settings in `config.h`, both can be turned off with `0`):
 
-- `STUCK_REBOOT_MINUTES` (default 60): if a chosen radio has not been connected for this long,
+- `STUCK_REBOOT_MINUTES` (default 60; also `set stuck_reboot <minutes>` or the app's Relay
+  settings card, 10-1440 or 0 = never): if a chosen radio has not been connected for this long,
   the bridge restarts itself, in case its own Bluetooth stack is stuck. The timer starts again
   after the restart, so a radio that is simply off costs one restart of a few seconds per hour.
+  Values under 10 minutes are refused so the bridge can't restart over and over.
 - `LOW_HEAP_REBOOT_BYTES` (default 20000): restart if free memory stays below this for a minute.
 - Neither happens while a phone is connected, so it never interrupts a setup.
 - The hardware watchdog (`WDT_SECONDS`, 30 s) restarts the bridge if its main loop ever stalls.

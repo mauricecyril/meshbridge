@@ -192,6 +192,15 @@ static void fuzzCommand(const uint8_t *d, size_t n) {
     Direction dir;
     parseRadio(argv[i], r);
     parseDirection(argv[i], dir);
+    TunableId id;
+    TagId tg;
+    if (parseTunableKey(argv[i], id)) must(id < TUN_COUNT);
+    if (parseTagKey(argv[i], tg)) must(tg < TAG_COUNT);
+    if (tagValid(argv[i])) {
+      char t[TAG_MAX_BYTES + 1];
+      strlcpyTag(t, argv[i]);
+      must(!strcmp(t, argv[i]));
+    }
   }
   // Settings blobs read back from flash are untrusted too.
   Settings s;
@@ -201,6 +210,8 @@ static void fuzzCommand(const uint8_t *d, size_t n) {
     must(s.pairs.n <= MAX_PAIRS);
     for (uint8_t i = 0; i < s.pairs.n; i++) must(s.pairs.p[i].mc <= MC_MAX_SLOT && s.pairs.p[i].mt <= MT_MAX_SLOT);
     must(s.mode <= MODE_MT_MT);
+    for (uint8_t i = 0; i < TUN_COUNT && i < s.tunCount; i++) must(tunableAllowed((TunableId)i, s.tun[i]));
+    for (const auto &t : s.tags) must(tagValid(t));
     for (uint8_t i = 0; i < s.pairs.n; i++) must(s.pairs.p[i].mc <= slotMaxMc(s.mode));
     for (uint8_t i = 0; i < s.pairs.n; i++) {
       s.pairs.mtFor(s.pairs.p[i].mc);
@@ -212,8 +223,14 @@ static void fuzzCommand(const uint8_t *d, size_t n) {
   SettingsV1 v1;
   memset(&v1, 0, sizeof(v1));
   memcpy(&v1, d, n < sizeof(v1) ? n : sizeof(v1));
-  Settings up;
-  if (settingsFromV1(v1, up)) must(settingsValid(up) && up.mode == MODE_MC_MT);
+  Settings up, defaults;
+  const char *why;
+  settingsFromDefaults(defaults, "", -1, "", -1, nullptr, 0, 482913, &why);
+  if (settingsFromV1(v1, defaults, up)) must(settingsValid(up) && up.mode == MODE_MC_MT);
+  SettingsV2 v2;
+  memset(&v2, 0, sizeof(v2));
+  memcpy(&v2, d, n < sizeof(v2) ? n : sizeof(v2));
+  if (settingsFromV2(v2, defaults, up)) must(settingsValid(up) && up.tunCount == TUN_COUNT);
 }
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {

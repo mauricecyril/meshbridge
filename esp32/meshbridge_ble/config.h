@@ -143,30 +143,51 @@ static const ChannelPair DEFAULT_CHANNEL_PAIRS[] = {
 #define OTA_OWNER_MINUTES 5
 
 // ---------------------------------------------------------------------------
-// Bridge behaviour (same meaning as in the other meshbridge variants)
+// Relay settings (same meaning as in the other meshbridge variants)
 // ---------------------------------------------------------------------------
-static const char TAG_FROM_MC[] = "[MC]";  // prefix on messages going INTO Meshtastic
-static const char TAG_FROM_MT[] = "[MT]";  // prefix on messages going INTO MeshCore
-static const char TAG_FROM_MTA[] = "[MTA]";  // MODE_MT_MT: prefix on messages from radio A (into B)
-static const char TAG_FROM_MTB[] = "[MTB]";  // MODE_MT_MT: prefix on messages from radio B (into A)
-static const size_t MAX_BYTES_MC = 130;    // MeshCore channel text budget
-static const size_t MAX_BYTES_MT = 200;    // Meshtastic text budget
-static const size_t MAX_NAME_BYTES = 20;   // sender names are cut to this
-static const uint8_t MT_HOP_LIMIT = 3;     // hop limit for messages we send into Meshtastic
-static const uint32_t GAP_MC_MS = 3000;    // minimum time between MeshCore transmissions
-static const uint32_t GAP_MT_MS = 2000;    // minimum time between Meshtastic transmissions
-static const uint32_t DEDUPE_MS = 10UL * 60 * 1000;  // same sender+text relayed once per 10 min
+// What a freshly flashed (or factory-reset) bridge starts with. All of them
+// can be changed later without re-flashing: "set <name> <value>" on the USB
+// console, or the phone app's "Relay settings" card. Values outside the
+// allowed range are refused (here: reported on the console at start-up and
+// replaced by the recommended value). Ranges, recommendations and warnings:
+// docs/esp32-ble.md, "Relay settings".
+//                                    recommended  allowed   ("set" name)
+#define SENDER_LIMIT_PER_MIN 6     // 6       0-60, 0 = no limit   (sender_limit)
+                                   //   messages a minute relayed from one sender
+#define PASSTHROUGH_LIMIT_PER_MIN 20  // 20   1-120                (pt_limit)
+                                   //   encrypted passthrough packets a minute, each direction
+#define DEDUPE_MINUTES 10          // 10      0-1440, 0 = off      (dedupe_min)
+                                   //   the same sender + text is relayed once in this time
+#define SEND_GAP_MESHTASTIC_S 2    // 2       1-60 s               (gap_mt)
+#define SEND_GAP_MESHCORE_S 3      // 3       1-60 s               (gap_mc)
+                                   //   minimum time between transmissions on each radio
+#define MAX_BYTES_MESHTASTIC 200   // 200     40-228               (bytes_mt)
+#define MAX_BYTES_MESHCORE 130     // 130     40-160               (bytes_mc)
+                                   //   longer relayed text is cut (MeshCore adds the radio's
+                                   //   name in front and cuts the whole at 160 bytes)
+#define MAX_NAME_BYTES 20          // 20      4-40                 (name_bytes)
+#define MESHTASTIC_HOP_LIMIT 3     // 3       1-7                  (hop_limit)
+#define STUCK_REBOOT_MINUTES 60    // 60      0 or 10-1440, 0 = never (stuck_reboot)
+                                   //   see "Self-recovery" below
+// Tags in front of relayed text. Every bridge drops text carrying any of its
+// tags (and the four standard ones), which is what stops relay loops: if you
+// change them, change them the same way on every bridge on these meshes.
+// 2-8 printable characters without spaces; the two tags of a mode must differ.
+#define TAG_FROM_MESHCORE "[MC]"       // on messages going INTO Meshtastic  (tag_from_mc)
+#define TAG_FROM_MESHTASTIC "[MT]"     // on messages going INTO MeshCore    (tag_from_mt)
+#define TAG_FROM_MESHTASTIC_A "[MTA]"  // MODE_MT_MT: from radio A, into B   (tag_from_mta)
+#define TAG_FROM_MESHTASTIC_B "[MTB]"  // MODE_MT_MT: from radio B, into A   (tag_from_mtb)
+
+// Fixed (not settings)
 static const uint32_t WDT_SECONDS = 30;    // hardware watchdog: reboot if loop() stalls
-// Encrypted passthrough limits (airtime: positions and telemetry cross too)
-static const uint8_t PT_SENDER_PER_MIN = 6;   // packets a minute from one sender
-static const uint8_t PT_PER_MIN = 20;         // packets a minute in each direction
 
 // ---------------------------------------------------------------------------
 // Self-recovery (see "How it recovers" in docs/esp32-ble.md)
 // ---------------------------------------------------------------------------
 // The radio links reconnect by themselves, forever, with a pause of 2 s growing
 // to 60 s between tries. As a last resort the bridge reboots itself when:
-static const uint32_t STUCK_REBOOT_MINUTES = 60;     // a chosen radio has been unreachable this long (0 = never)
+//   - a chosen radio has been unreachable for STUCK_REBOOT_MINUTES (above;
+//     "set stuck_reboot", 0 = never);
 static const uint32_t LOW_HEAP_REBOOT_BYTES = 20000; // free memory stayed below this for a minute (0 = never)
 // It never does so while a phone is connected. After any power loss or
 // reboot it starts bridging again by itself with its saved settings and

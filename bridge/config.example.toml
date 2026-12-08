@@ -28,19 +28,29 @@ mode = "meshcore-meshtastic"   # or "meshtastic-meshtastic" (two Meshtastic radi
 tag_from_meshcore = "[MC]"     # prefix on messages relayed INTO Meshtastic
 tag_from_meshtastic = "[MT]"   # prefix on messages relayed INTO MeshCore
 meshtastic_name = "short"      # "short" (4-char) or "long" Meshtastic sender name
-max_name_chars = 20
-max_bytes_meshcore = 130       # longer messages are split into (1/n) parts; lowered automatically
-                               # if the MeshCore node name is long (firmware limit 160 incl. name)
-max_bytes_meshtastic = 200
-send_gap_meshcore = 3.0        # seconds between transmissions, protects airtime
-send_gap_meshtastic = 2.0
-sender_limit_per_min = 6       # per-sender flood limit, 0 disables
-dedupe_seconds = 600           # same sender + same text is relayed once per window
+# Recommended values are shown; [allowed range] and when the bridge logs a warning.
+# Out-of-range numbers are clamped (and logged), a negative number is replaced by the default
+# (it can't turn a protection off), true/false where a number belongs stops the bridge.
+# More in README.md, section 8.
+max_name_chars = 20            # [4-40] sender names are cut to this; warning under 8 / over 24
+max_bytes_meshcore = 130       # [40-160] longer messages are split into (1/n) parts; lowered
+                               # automatically if the MeshCore node name is long (MeshCore's
+                               # limit is 160 incl. the name); warning over 130
+max_bytes_meshtastic = 200     # [40-228] warning over 200: some apps and radios drop long ones
+max_parts = 9                  # [1-9] a long message is split into at most this many parts
+send_gap_meshcore = 3.0        # [1-60] seconds between transmissions, protects airtime;
+send_gap_meshtastic = 2.0      #        warning under 3 s (MeshCore) / 2 s (Meshtastic)
+sender_limit_per_min = 6       # [0-60] per-sender flood limit: messages a minute relayed from one
+                               # person. 0 = no limit (warned: one person or a stuck node can then
+                               # fill the queue and the other mesh's airtime); warning over 20
+dedupe_seconds = 600           # [0-86400] same sender + same text is relayed once per window;
+                               # 0 = off (warned)
+queue_size = 50                # [5-200] messages waiting per radio; more are dropped; warning over 100
 relay_backlog = false          # true = also relay MeshCore messages queued while the bridge was offline
 ignore_prefixes = []           # e.g. ["!", "/"] to keep bot commands local
 log_messages = false           # true = write message text to the log (journald keeps it on disk)
-# Out-of-range numbers are clamped to safe limits (e.g. send gaps >= 1 s); the two tags
-# must be non-empty and different, because they are what stops relay loops.
+# The two tags must be non-empty and different, because they are what stops relay loops. If you
+# change them, change them the same way on every bridge on these meshes (a warning is logged).
 
 # One [[channels]] block per channel pair. Indexes are the slot numbers on each radio
 # (MeshCore 0 = "Public", Meshtastic 0 = primary channel, e.g. LongFast).
@@ -91,4 +101,4 @@ direction = "both"
 # [bridge]
 # passthrough = true
 # passthrough_dms = true            # also pass encrypted direct messages
-# passthrough_limit_per_min = 20    # packets a minute in each direction (1-120)
+# passthrough_limit_per_min = 20    # packets a minute in each direction (1-120); warning over 40

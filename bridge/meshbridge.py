@@ -66,6 +66,8 @@ DEFAULTS = {
         "ignore_prefixes": [],          # drop texts starting with any of these (e.g. bot commands)
         "max_name_chars": 20,           # sender names are cut to this length
         "sender_limit_per_min": 6,      # per-sender flood limit (0 = off)
+        "queue_size": 50,               # messages waiting per radio; more are dropped
+        "max_parts": 9,                 # long text is split into at most this many parts
         "log_messages": False,          # True = log message text at INFO (ends up in the journal)
         # Meshtastic-to-Meshtastic only: forward the original encrypted packets
         # of channels that have the same name and key on both radios (and
@@ -133,7 +135,9 @@ def load_config(path: str | None) -> dict:
 
 
 # Safe ranges: values outside are clamped, so a typo can't disable loop
-# protection or flood the airwaves.
+# protection or flood the airwaves. A negative number (or true / false) is a
+# mistake, not a request for "as low as possible": it is replaced by the
+# default, so "-5" can't turn the flood limit off (0 = off must be written).
 _LIMITS = {
     "max_bytes_meshcore": (40, 160),
     "max_bytes_meshtastic": (40, 228),
@@ -143,19 +147,55 @@ _LIMITS = {
     "max_name_chars": (4, 40),
     "sender_limit_per_min": (0, 60),
     "passthrough_limit_per_min": (1, 120),
+    "queue_size": (5, 200),
+    "max_parts": (1, 9),
+}
+
+# Allowed but risky: (test, why). Logged as a warning at start-up; the same
+# advice is in README.md ("Settings") and the phone app.
+_RISKY = {
+    "sender_limit_per_min": [
+        (lambda v: v == 0, "no per-sender limit: one person (or a stuck node) can fill the queue "
+                           "and the other mesh's airtime; recommended 6"),
+        (lambda v: v > 20, "one sender can take most of the airtime on the other mesh; recommended 6"),
+    ],
+    "dedupe_seconds": [
+        (lambda v: v == 0, "duplicate suppression is off: repeats and re-deliveries are relayed every time; "
+                           "recommended 600"),
+        (lambda v: 0 < v < 60, "repeats more than a minute apart are relayed again; recommended 600"),
+    ],
+    "send_gap_meshcore": [(lambda v: v < 3, "less than 3 s between transmissions can congest a MeshCore mesh")],
+    "send_gap_meshtastic": [(lambda v: v < 2, "less than 2 s between transmissions can congest a Meshtastic mesh")],
+    "max_bytes_meshcore": [(lambda v: v > 130, "MeshCore cuts channel text at 160 bytes including the bridge "
+                                               "radio's name; the bridge lowers this when the name is long")],
+    "max_bytes_meshtastic": [(lambda v: v > 200, "close to Meshtastic's limit: some apps and radios may drop it")],
+    "passthrough_limit_per_min": [(lambda v: v > 40, "positions and telemetry cross too: a busy mesh can crowd "
+                                                     "the other one; recommended 20")],
+    "queue_size": [(lambda v: v > 100, "a long queue can keep sending for minutes after a burst")],
+    "max_parts": [(lambda v: v < 3, "long messages lose their end (marked with …)")],
 }
 
 
 def validate_bridge(b: dict):
     for key, (lo, hi) in _LIMITS.items():
+        default = DEFAULTS["bridge"][key]
+        raw = b[key]
+        if isinstance(raw, bool):
+            raise SystemExit(f"[bridge] {key} must be a number, not {str(raw).lower()}")
         try:
-            val = type(DEFAULTS["bridge"][key])(b[key])
+            val = type(default)(raw)
         except (TypeError, ValueError):
             raise SystemExit(f"[bridge] {key} must be a number")
+        if val < 0:
+            log.warning("[bridge] %s=%s is negative, using the default %s", key, raw, default)
+            val = default
         clamped = min(max(val, lo), hi)
         if clamped != val:
-            log.warning("[bridge] %s=%s out of range, using %s", key, val, clamped)
+            log.warning("[bridge] %s=%s out of range (%s-%s), using %s", key, val, lo, hi, clamped)
         b[key] = clamped
+        for risky, why in _RISKY.get(key, ()):
+            if risky(clamped):
+                log.warning("[bridge] %s=%s: %s", key, clamped, why)
     tag_keys = ("tag_from_meshcore", "tag_from_meshtastic", "tag_from_meshtastic_a", "tag_from_meshtastic_b")
     for key in tag_keys:
         b[key] = str(b[key]).strip()
@@ -165,6 +205,15 @@ def validate_bridge(b: dict):
     k1, k2 = tag_keys[2:] if b.get("mode", MODE_MC_MT) == MODE_MT_MT else tag_keys[:2]
     if not b[k1] or not b[k2] or b[k1] == b[k2]:
         raise SystemExit(f"{k1} and {k2} must be non-empty and different (they are what stops relay loops)")
+    standard = {"tag_from_meshcore": "[MC]", "tag_from_meshtastic": "[MT]",
+                "tag_from_meshtastic_a": "[MTA]", "tag_from_meshtastic_b": "[MTB]"}
+    for key in (k1, k2):
+        if b[key] != standard[key]:
+            log.warning("[bridge] %s=%r: other bridges only recognise their own tags; give every bridge on these "
+                        "meshes the same tags, or their relays can be copied back and forth", key, b[key])
+        if len(b[key]) < 2:
+            log.warning("[bridge] %s=%r: a one-character tag also appears in ordinary messages, which are then "
+                        "not relayed", key, b[key])
     if b["meshtastic_name"] not in ("short", "long"):
         raise SystemExit('meshtastic_name must be "short" or "long"')
     if not isinstance(b["ignore_prefixes"], list) or not all(isinstance(p, str) for p in b["ignore_prefixes"]):
@@ -220,7 +269,7 @@ def split_utf8(text: str, limit: int, max_parts: int = 9) -> list[str]:
     return [f"{c} ({i}/{n})" for i, c in enumerate(chunks, 1)]
 
 
-def relay_parts(tag: str, sender: str, body: str, limit: int) -> list[str]:
+def relay_parts(tag: str, sender: str, body: str, limit: int, max_parts: int = 9) -> list[str]:
     """Formats "<tag> <sender>: <body>" in parts of at most `limit` UTF-8 bytes.
     Every part starts with the tag and sender, so a later part heard by any
     bridge is still recognised as a relay (loop protection) and readers see
@@ -229,7 +278,7 @@ def relay_parts(tag: str, sender: str, body: str, limit: int) -> list[str]:
     while len(head.encode()) > limit // 2 and sender:
         sender = sender[:-1]
         head = f"{tag} {sender.rstrip()}: "
-    return [head + p for p in split_utf8(body, limit - len(head.encode()))]
+    return [head + p for p in split_utf8(body, limit - len(head.encode()), max_parts)]
 
 
 class Deduper:
@@ -541,9 +590,10 @@ class Bridge:
         self.mt_b = None
         self.mt_b_my_num = None
         self.mt_b_port = ""
-        self.to_mc: asyncio.Queue = asyncio.Queue(maxsize=50)
-        self.to_mt: asyncio.Queue = asyncio.Queue(maxsize=50)
-        self.to_mt_b: asyncio.Queue = asyncio.Queue(maxsize=50)
+        qsize = int(self.b.get("queue_size", 50))
+        self.to_mc: asyncio.Queue = asyncio.Queue(maxsize=qsize)
+        self.to_mt: asyncio.Queue = asyncio.Queue(maxsize=qsize)
+        self.to_mt_b: asyncio.Queue = asyncio.Queue(maxsize=qsize)
         self.dedupe = Deduper(self.b["dedupe_seconds"])
         self.limiter = RateLimiter(int(self.b["sender_limit_per_min"]))
         self.stop = asyncio.Event()
@@ -767,7 +817,8 @@ class Bridge:
         self.dedupe.add(f"mc:{sender}|{body}")
         out = f"{self.b['tag_from_meshcore']} {sender}: {body}"
         self._log_relay(f"MC ch{idx} -> MT ch{self.mc_to_mt[idx]}", out)
-        for part in relay_parts(self.b["tag_from_meshcore"], sender, body, self.b["max_bytes_meshtastic"]):
+        for part in relay_parts(self.b["tag_from_meshcore"], sender, body, self.b["max_bytes_meshtastic"],
+                                int(self.b.get("max_parts", 9))):
             await self._enqueue(self.to_mt, (self.mc_to_mt[idx], part))
 
     def on_mc_disconnect(self, event):
@@ -832,7 +883,7 @@ class Bridge:
             return
         self.dedupe.add(f"{key}|{text}")
         self._log_relay(f"{src} ch{ch} -> {dst} ch{dest}", f"{tag} {sender}: {text}")
-        for part in relay_parts(tag, sender, text, limit):
+        for part in relay_parts(tag, sender, text, limit, int(self.b.get("max_parts", 9))):
             await self._enqueue(q, (dest, part))
 
     def _spawn(self, coro):

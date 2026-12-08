@@ -5,6 +5,22 @@ All notable changes. The project is pre-1.0: settings and behaviour may still ch
 ## Unreleased
 
 ### Added
+- **Every relay setting is user-configurable, with limits, recommended values and warnings**
+  ([README, section 8](README.md#8-all-settings)). The **per-sender limit** (messages a minute
+  relayed from one person, recommended 6, 0-60, 0 = off) can now be changed on every bridge:
+  Pi `sender_limit_per_min`, bridge board `set sender_limit` (console or the app's new
+  **Relay settings** card), app **Settings**, and a `SENDER_LIMIT_PER_MIN` constant in the wired
+  ESP32 sketch. The bridge board and the wired sketch now apply a per-sender limit to text relay
+  (before, only the Pi and the app did; the board only limited encrypted passthrough).
+  - Bridge board: new `set` command for `sender_limit`, `dedupe_min`, `gap_mt`, `gap_mc`,
+    `bytes_mt`, `bytes_mc`, `name_bytes`, `hop_limit`, `pt_limit`, `stuck_reboot` and the four
+    tags; saved in flash (settings layout 3; layouts 1 and 2 are converted on update), starting
+    values in `config.h`, `set=1` in the `hello` line. Security settings stay in `config.h`.
+  - Phone app: Settings now also has the tags of both modes, send pauses, message sizes, name
+    length and the passthrough limit; values are checked as you type, risky ones are warned
+    about, and a reset puts everything back to recommended. Send pauses and passthrough limits
+    change while bridging.
+  - Pi/Linux: new `queue_size` and `max_parts`; risky values are logged as warnings at start-up.
 - **Meshtastic-to-Meshtastic mode**: bridge two Meshtastic meshes that can't hear each other
   (e.g. LongFast and LongTurbo, or two frequency slots) with two Meshtastic radios, A and B.
   Pi/Linux: `[bridge] mode = "meshtastic-meshtastic"` with `[meshtastic]` (A) and
@@ -29,6 +45,11 @@ All notable changes. The project is pre-1.0: settings and behaviour may still ch
   they don't stick, passthrough stops with an error and text relay continues (no restart loop).
 
 ### Security and stability
+- Settings can't switch a protection off by mistake: a negative number in `config.toml` (or in
+  the app's stored settings) now means the default, not 0 (`sender_limit_per_min = -5` used to
+  turn the flood limit off); `true`/`false` where a number belongs stops the Pi bridge; the app
+  and the board refuse out-of-range values; the two tags of a mode must differ on every bridge.
+  Encrypted passthrough keeps at least 10 minutes of packet memory whatever the dedupe setting.
 - Bluetooth bridge: failed phone pairings are counted in flash; after 3, a random passkey is
   replaced and a fixed one stops accepting new phones until the pair button or console reopens
   pairing (each failed passkey-entry pairing reveals bits of the passkey). Guessable passkeys
