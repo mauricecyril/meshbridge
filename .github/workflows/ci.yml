@@ -18,8 +18,10 @@
 # other branches never see the secret and build unsigned firmware.
 # See docs/firmware-updates.md.
 #
-# Third-party actions are pinned to a commit (the tag is in the comment), because
-# the files they handle get signed and published; GitHub's own actions/* use tags.
+# Every action, GitHub's own included, is pinned to a commit (the tag is in the
+# comment), because the files they handle get signed and published. Checkouts
+# keep no token, and only the two small publish jobs, which run on main and
+# build nothing, get a token that can write to the repository.
 name: CI
 on: [push, pull_request]
 permissions:
@@ -34,8 +36,10 @@ jobs:
       matrix:
         python: ["3.11", "3.13"]
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -r bridge/requirements.txt pytest bandit hypothesis pip-audit cryptography
@@ -47,12 +51,16 @@ jobs:
   shell:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
       - run: shellcheck install.sh tools/*.sh dietpi/*.sh
   esp32:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
       - name: Host test of the protobuf helpers (sanitizers on)
         run: |
           g++ -std=c++17 -Wall -fsanitize=address,undefined -I esp32/meshbridge_esp32 \
@@ -78,7 +86,7 @@ jobs:
               -I esp32/meshbridge_ble esp32/tests/fuzz_parsers.cpp -o /tmp/fuzz_parsers
           mkdir -p /tmp/corpus
           /tmp/fuzz_parsers -max_total_time=180 -timeout=10 -rss_limit_mb=1024 /tmp/corpus esp32/tests/fuzz_corpus
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         if: failure()
         with:
           name: fuzz-crash
@@ -106,7 +114,7 @@ jobs:
         run: tools/ci-signing-key.sh header
       - name: Build the Bluetooth bridge for every ESP32 board
         run: tools/build-esp32.sh build/esp32 "0.2.0+g${GITHUB_SHA::7}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: meshbridge-esp32-bin
           path: build/esp32/
@@ -117,7 +125,9 @@ jobs:
     # "Artifacts" (meshbridge-nrf52840-uf2).
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
       - uses: arduino/setup-arduino-cli@b3cda96fddef6af6c56b4c5efb5c47e2357935db  # v2.1.0
       - run: pip install adafruit-nrfutil cryptography
       - name: Release key (main only, if the FIRMWARE_SIGNING_KEY secret is set)
@@ -125,7 +135,7 @@ jobs:
           SIGNING_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.FIRMWARE_SIGNING_KEY || '' }}
         run: tools/ci-signing-key.sh header
       - run: tools/build-nrf52840.sh build/nrf52840 "0.2.0+g${GITHUB_SHA::7}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: meshbridge-nrf52840-uf2
           path: |
@@ -139,22 +149,22 @@ jobs:
     # builds the web flasher. Download both from the run's "Artifacts".
     needs: [esp32, nrf52840]
     runs-on: ubuntu-latest
-    permissions:
-      contents: write   # only used to refresh the "firmware-test-build" pre-release on main
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
         with:
           python-version: "3.13"
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
         with:
           node-version: "22"
       - run: pip install cryptography
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0  # v5.0.0
         with:
           name: meshbridge-esp32-bin
           path: build/esp32
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0  # v5.0.0
         with:
           name: meshbridge-nrf52840-uf2
           path: build/nrf52840
@@ -169,24 +179,50 @@ jobs:
         run: |
           tools/build-flasher-site.sh build/release build/site
           (cd build/site && zip -qr ../meshbridge-web-flasher.zip .)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: meshbridge-firmware-release
           path: build/release/
           retention-days: 30
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: meshbridge-web-flasher
           path: build/site/
           include-hidden-files: true
           retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: meshbridge-web-flasher-zip
+          path: build/meshbridge-web-flasher.zip
+          retention-days: 30
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b  # v4.0.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ENABLE_PAGES == 'true'
+        with:
+          path: build/site
+  publish-firmware:
+    # On main, refresh the "firmware-test-build" pre-release with the files the
+    # release job built. A job of its own so that only this step, which runs no
+    # build code, gets a token that can write to the repository.
+    needs: release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0  # v5.0.0
+        with:
+          name: meshbridge-firmware-release
+          path: build/release
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0  # v5.0.0
+        with:
+          name: meshbridge-web-flasher-zip
+          path: build
       - name: Move the firmware-test-build tag to this commit (main only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           git tag -f firmware-test-build "$GITHUB_SHA"
           git push -f origin refs/tags/firmware-test-build
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           tag_name: firmware-test-build
           name: Firmware test build (latest main)
@@ -203,10 +239,6 @@ jobs:
           files: |
             build/release/*
             build/meshbridge-web-flasher.zip
-      - uses: actions/upload-pages-artifact@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ENABLE_PAGES == 'true'
-        with:
-          path: build/site
   pages:
     # Off unless the repository variable ENABLE_PAGES is "true" (Settings >
     # Secrets and variables > Actions > Variables), and Pages is set to
@@ -222,14 +254,16 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e  # v4.0.5
   flutter:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: mobile
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2  # v2.23.0
         with:
           channel: stable
@@ -238,24 +272,24 @@ jobs:
       # Includes test/fuzz_parsers_test.dart: randomised input to every parser.
       - run: flutter test
       # Known vulnerabilities in the app's dependencies (pubspec.lock).
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16  # v6.5.0
         with:
           go-version: stable
           cache: false
       - name: OSV scan of pubspec.lock
         run: |
-          go install github.com/google/osv-scanner/v2/cmd/osv-scanner@latest
+          go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1
           "$(go env GOPATH)/bin/osv-scanner" scan source --lockfile=pubspec.lock
       # Test build of the Android app. Download it from the run's "Artifacts".
       # Signed with the debug key (see android/app/build.gradle.kts): fine for
       # testing, not for a store.
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961  # v5.7.0
         with:
           distribution: temurin
           java-version: "17"
       - run: flutter build apk --release
       - run: mv build/app/outputs/flutter-apk/app-release.apk build/meshbridge-mobile.apk
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: meshbridge-mobile-apk
           path: mobile/build/meshbridge-mobile.apk
@@ -271,8 +305,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0  # v5.0.0
         with:
           name: meshbridge-mobile-apk
           path: apk
