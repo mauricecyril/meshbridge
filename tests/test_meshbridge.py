@@ -778,3 +778,267 @@ def test_mt_mt_refuses_two_radios_on_the_same_mesh(monkeypatch):
         b.check_different_meshes()
     b.mt_b = _lora_iface(9)
     b.check_different_meshes()
+
+
+# ------------------------------------------------------------------ encrypted passthrough
+
+def _pt_radio(num, preset, channels, nodes=None, mqtt=None):
+    """A fake Meshtastic radio with real protobuf settings. channels: list of
+    (slot, name, psk bytes)."""
+    from meshtastic.protobuf import channel_pb2, config_pb2, localonly_pb2
+    lora = config_pb2.Config.LoRaConfig(use_preset=True, modem_preset=preset)
+    chans = []
+    for slot, name, psk in channels:
+        role = channel_pb2.Channel.Role.PRIMARY if slot == 0 else channel_pb2.Channel.Role.SECONDARY
+        chans.append(channel_pb2.Channel(index=slot, role=role,
+                                         settings=channel_pb2.ChannelSettings(name=name, psk=psk)))
+    module = localonly_pb2.LocalModuleConfig()
+    if mqtt:
+        for k, v in mqtt.items():
+            setattr(module.mqtt, k, v)
+    written = []
+    node = types.SimpleNamespace(channels=chans, localConfig=types.SimpleNamespace(lora=lora),
+                                 moduleConfig=module, written=written, admin=[])
+    node.beginSettingsTransaction = lambda: written.append("begin")
+    node.commitSettingsTransaction = lambda: written.append("commit")
+    node.writeConfig = lambda name: written.append(name)
+    node.writeChannel = lambda idx: written.append(f"channel {idx}")
+    node._sendAdmin = lambda msg: node.admin.append(msg)
+    iface = types.SimpleNamespace(localNode=node, nodesByNum=nodes or {}, nodes={}, sent=[])
+    iface._sendToRadio = lambda msg: iface.sent.append(msg)
+    return iface
+
+
+LONG_FAST, LONG_TURBO = 0, 9
+KEY = bytes(range(32))
+
+
+def make_pt_bridge(channels=None, **bridge_over):
+    cfg = mb.load_config(None)
+    cfg["bridge"].update(mode="meshtastic-meshtastic", passthrough=True, **bridge_over)
+    cfg["channels"] = channels or [{"meshtastic": 0, "meshtastic_b": 0, "direction": "both"},
+                                   {"meshtastic": 1, "meshtastic_b": 2, "direction": "both"}]
+    b = mb.Bridge(cfg)
+    sender_a = {"user": {"id": "!0000abcd", "shortName": "ANNA", "publicKey": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="}}
+    b.mt = _pt_radio(0x1111, LONG_FAST, [(0, "", b"\x01"), (1, "Club", KEY)],
+                     nodes={0xABCD: sender_a, 0x5555: {"user": {"id": "!00005555"}}})
+    b.mt_b = _pt_radio(0x2222, LONG_TURBO, [(0, "", b"\x01"), (2, "Club", KEY)],
+                       nodes={0xBEEF: {"user": {"id": "!0000beef", "publicKey": "AAAA"}},
+                              0x7777: {"user": {"id": "!00007777"}, "viaMqtt": True}})
+    b.mt_my_num, b.mt_b_my_num = 0x1111, 0x2222
+    return b
+
+
+def envelope(frm=0xABCD, pid=1, channel_id="Club", gateway=0x1111, to=0xFFFFFFFF, via_mqtt=False,
+             plain=False, topic=None):
+    from meshtastic.protobuf import mqtt_pb2
+    env = mqtt_pb2.ServiceEnvelope(channel_id=channel_id, gateway_id="!%08x" % gateway)
+    setattr(env.packet, "from", frm)
+    env.packet.to, env.packet.id, env.packet.hop_limit, env.packet.via_mqtt = to, pid, 3, via_mqtt
+    if plain:
+        env.packet.decoded.payload = b"hi"
+    else:
+        env.packet.encrypted = b"\x99" * 20
+    topic = topic or f"msh/2/e/{channel_id}/!{gateway:08x}"
+    return types.SimpleNamespace(topic=topic, data=env.SerializeToString())
+
+
+def test_preset_channel_name_matches_firmware():
+    from meshtastic.protobuf import config_pb2
+    lc = config_pb2.Config.LoRaConfig
+    assert mb.preset_channel_name(lc(use_preset=True, modem_preset=lc.LONG_FAST)) == "LongFast"
+    assert mb.preset_channel_name(lc(use_preset=True, modem_preset=lc.LONG_MODERATE)) == "LongMod"
+    assert mb.preset_channel_name(lc(use_preset=True, modem_preset=lc.SHORT_TURBO)) == "ShortTurbo"
+    assert mb.preset_channel_name(lc(use_preset=False)) == "Custom"
+
+
+def test_passthrough_plan_only_same_name_and_key():
+    b = make_pt_bridge()
+    need = b.plan_passthrough()
+    # Primary channels differ (LongFast vs LongTurbo); "Club" is the same channel on both.
+    assert b.pt_ids == {"a": {"Club"}, "b": {"Club"}}
+    assert b.pt_slots == {"a": {1}, "b": {2}}
+    assert need == {"a": ({1}, {1}), "b": ({2}, {2})}
+    b = make_pt_bridge(channels=[{"meshtastic": 1, "meshtastic_b": 2, "direction": "a_to_b"}],
+                       passthrough_dms=False)
+    assert b.plan_passthrough() == {"a": ({1}, set()), "b": (set(), {2})}
+    assert b.pt_ids == {"a": {"Club"}, "b": set()}
+    # Same name, different key: not the same channel.
+    b = make_pt_bridge()
+    b.mt_b.localNode.channels[1].settings.psk = bytes(32)
+    b.plan_passthrough()
+    assert b.pt_ids == {"a": set(), "b": set()}
+
+
+def test_passthrough_dms_need_some_uplink_and_downlink():
+    b = make_pt_bridge(channels=[{"meshtastic": 0, "meshtastic_b": 0, "direction": "both"}])
+    assert b.plan_passthrough() == {"a": ({0}, {0}), "b": ({0}, {0})}
+    assert b.pt_dms and b.pt_ids == {"a": set(), "b": set()}
+
+
+def test_passthrough_changes_and_conflict():
+    b = make_pt_bridge()
+    changes, conflict = mb.passthrough_changes(b.mt, {1}, {1})
+    assert conflict is None and changes == ["mqtt", "channel 1"]
+    m = b.mt.localNode.moduleConfig.mqtt
+    assert m.enabled and m.proxy_to_client_enabled and m.encryption_enabled and not m.json_enabled
+    assert m.address == "127.0.0.1"
+    assert mb.passthrough_changes(b.mt, {1}, {1}) == ([], None)  # now nothing left to do
+    b.mt.localNode.localConfig.lora.ignore_mqtt = True
+    assert mb.passthrough_changes(b.mt, {1}, {1}) == (["lora"], None)
+    own_server = _pt_radio(1, LONG_FAST, [(0, "", b"\x01")], mqtt={"enabled": True, "address": "mqtt.example"})
+    changes, conflict = mb.passthrough_changes(own_server, {0}, {0})
+    assert changes == [] and "own network" in conflict
+
+
+def test_setup_passthrough_writes_once_then_gives_up(tmp_path, monkeypatch):
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    b = make_pt_bridge()
+    with pytest.raises(RuntimeError, match="restart"):
+        b.setup_passthrough()
+    assert b.mt.localNode.written == ["begin", "mqtt", "channel 1", "commit"]
+    assert b.mt_b.localNode.written == ["begin", "mqtt", "channel 2", "commit"]
+    # Started again and the settings did not stick: no second write, text relay only.
+    b = make_pt_bridge()
+    b.setup_passthrough()
+    assert b.mt.localNode.written == [] and not b.passthrough and b.pt_slots == {"a": set(), "b": set()}
+
+
+def test_setup_passthrough_ready_radios_start_without_writing(tmp_path, monkeypatch):
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    b = make_pt_bridge()
+    mb.passthrough_changes(b.mt, {1}, {1})
+    mb.passthrough_changes(b.mt_b, {2}, {2})
+    b.setup_passthrough()
+    assert b.passthrough and b.mt.localNode.written == [] and b.pt_ids["a"] == {"Club"}
+
+
+def test_setup_passthrough_off_when_no_channel_matches(tmp_path, monkeypatch):
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    b = make_pt_bridge(channels=[{"meshtastic": 0, "meshtastic_b": 0, "direction": "both"}],
+                       passthrough_dms=False)
+    b.setup_passthrough()
+    assert not b.passthrough and b.mt.localNode.written == []
+
+
+def _pt_run(b, *msgs):
+    async def go():
+        b.loop = asyncio.get_running_loop()
+        for iface, msg in msgs:
+            b.on_mqtt_proxy(msg, iface)
+        await asyncio.sleep(0.05)
+        return drain(b.to_mt_b), drain(b.to_mt)
+    return run(go())
+
+
+def test_passthrough_forwards_original_bytes_both_ways():
+    b = make_pt_bridge()
+    b.plan_passthrough()
+    e1, e2 = envelope(), envelope(frm=0xBEEF, gateway=0x2222)
+    to_b, to_a = _pt_run(b, (b.mt, e1), (b.mt_b, e2))
+    assert to_b == [("raw", e1.topic, e1.data)]
+    assert to_a == [("raw", e2.topic, e2.data)]
+
+
+def test_passthrough_drops():
+    b = make_pt_bridge()
+    b.plan_passthrough()
+    to_b, to_a = _pt_run(
+        b,
+        (b.mt, envelope(frm=0x1111)),                    # our radio A's own packet
+        (b.mt, envelope(frm=0x2222)),                    # radio B heard on A
+        (b.mt, envelope(via_mqtt=True)),                 # already crossed a bridge
+        (b.mt, envelope(gateway=0x9999)),                # not radio A's own envelope
+        (b.mt, envelope(channel_id="LongFast")),         # not a passed-through channel
+        (b.mt, envelope(plain=True)),                    # not encrypted
+        (b.mt, envelope(topic="msh/2/map/")),            # map report
+        (b.mt, types.SimpleNamespace(topic="msh/2/e/Club/!00001111", data=b"\xff\xff")),  # garbage
+        (types.SimpleNamespace(), envelope()),           # not one of our radios
+    )
+    assert to_b == [] and to_a == []
+
+
+def test_passthrough_dedupes_across_both_radios():
+    # Where the meshes overlap, the same packet reaches both radios: passed once.
+    b = make_pt_bridge()
+    b.plan_passthrough()
+    to_b, to_a = _pt_run(b, (b.mt, envelope(pid=7)), (b.mt, envelope(pid=7)),
+                         (b.mt_b, envelope(pid=7, gateway=0x2222)))
+    assert len(to_b) == 1 and to_a == []
+
+
+def test_passthrough_rate_limits():
+    b = make_pt_bridge(sender_limit_per_min=2, passthrough_limit_per_min=3)
+    b.plan_passthrough()
+    msgs = [(b.mt, envelope(pid=i)) for i in range(5)] + [(b.mt, envelope(frm=0xCAFE, pid=i)) for i in range(5)]
+    to_b, _ = _pt_run(b, *msgs)
+    assert len(to_b) == 3  # 2 from the first sender (its limit), 1 more until the direction cap
+
+
+def test_passthrough_direct_messages():
+    b = make_pt_bridge()
+    b.plan_passthrough()
+    dm_to_b = envelope(channel_id="PKI", to=0xBEEF, pid=1)       # recipient lives on B's mesh
+    to_b, to_a = _pt_run(
+        b,
+        (b.mt, dm_to_b),
+        (b.mt, envelope(channel_id="PKI", to=0x5555, pid=2)),    # recipient is on A's own mesh
+        (b.mt, envelope(channel_id="PKI", to=0x7777, pid=3)),    # B knows it only via MQTT
+        (b.mt, envelope(channel_id="PKI", to=0x2222, pid=4)),    # to the bridge radio itself
+    )
+    assert to_b == [("raw", dm_to_b.topic, dm_to_b.data)] and to_a == []
+    # Radio B was told the sender's public key, so it accepts the message.
+    (admin,) = b.mt_b.localNode.admin
+    assert admin.add_contact.node_num == 0xABCD and admin.add_contact.user.short_name == "ANNA"
+    assert len(admin.add_contact.user.public_key) == 32
+    # Off: no direct messages.
+    b = make_pt_bridge(passthrough_dms=False)
+    b.plan_passthrough()
+    assert _pt_run(b, (b.mt, envelope(channel_id="PKI", to=0xBEEF))) == ([], [])
+
+
+def test_passthrough_dm_with_unknown_sender_key_is_dropped():
+    b = make_pt_bridge()
+    b.plan_passthrough()
+    b.mt.nodesByNum[0xABCD]["user"].pop("publicKey")
+    assert _pt_run(b, (b.mt, envelope(channel_id="PKI", to=0xBEEF))) == ([], [])
+
+
+def test_passthrough_replaces_text_relay_on_its_channels_only():
+    async def go():
+        b = make_pt_bridge()
+        b.plan_passthrough()
+        b.mt.nodes = b.mt_b.nodes = {"!abcd": {"user": {"shortName": "ABCD"}}}
+        b.loop = asyncio.get_running_loop()
+        b.on_mt_text(mt_packet("primary"), b.mt)               # LongFast/LongTurbo: text relay
+        b.on_mt_text(mt_packet("club", ch=1), b.mt)            # passed through encrypted instead
+        b.on_mt_text(dict(mt_packet("came via mqtt"), viaMqtt=True), b.mt)
+        await asyncio.sleep(0.05)
+        return drain(b.to_mt_b)
+    assert run(go()) == [(0, "[MTA] ABCD: primary")]
+
+
+def test_raw_items_are_sent_as_mqtt_proxy_messages():
+    async def go():
+        b = make_pt_bridge(send_gap_meshtastic=1.0)
+        e = envelope()
+        await b.to_mt_b.put(("raw", e.topic, e.data))
+        task = asyncio.create_task(b.mt_sender("b"))
+        await asyncio.sleep(0.1)
+        task.cancel()
+        return b.mt_b.sent, e
+    sent, e = run(go())
+    assert len(sent) == 1
+    assert sent[0].mqttClientProxyMessage.topic == e.topic and sent[0].mqttClientProxyMessage.data == e.data
+
+
+def test_passthrough_config(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[bridge]\npassthrough = true\n')
+    assert mb.load_config(str(p))["bridge"]["passthrough"] is False  # MeshCore mode: ignored
+    p.write_text('[bridge]\nmode = "meshtastic-meshtastic"\npassthrough = "yes"\n')
+    with pytest.raises(SystemExit):
+        mb.load_config(str(p))
+    p.write_text('[bridge]\nmode = "meshtastic-meshtastic"\npassthrough = true\npassthrough_limit_per_min = 0\n')
+    b = mb.load_config(str(p))["bridge"]
+    assert b["passthrough"] is True and b["passthrough_limit_per_min"] == 1 and b["passthrough_dms"] is True

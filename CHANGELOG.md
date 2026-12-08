@@ -17,6 +17,14 @@ All notable changes. The project is pre-1.0: settings and behaviour may still ch
   relayed once. Every bridge tag now stops a relay in both modes. Guide:
   [docs/meshtastic-to-meshtastic.md](docs/meshtastic-to-meshtastic.md). The wired ESP32 sketch
   stays MeshCore-Meshtastic only.
+- **Encrypted passthrough** (Meshtastic-to-Meshtastic, Pi/Linux bridge): `[bridge] passthrough
+  = true`. Channel pairs whose two slots hold the same channel (name and key) cross as the
+  original encrypted packets, with the real sender and packet id, instead of tagged text;
+  encrypted direct messages cross when the recipient is on the other mesh
+  (`passthrough_dms`). Uses the radios' own MQTT client proxy, so stock Meshtastic firmware
+  works; the bridge sets the radios up on first start. Loops are stopped by the firmware's
+  "via MQTT" mark and a packet-id dedupe; `passthrough_limit_per_min` caps airtime. Text relay
+  now also skips packets that arrived via MQTT. Bridge board and phone app: not yet.
 
 ### Security and stability
 - Bluetooth bridge: failed phone pairings are counted in flash; after 3, a random passkey is

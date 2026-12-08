@@ -149,7 +149,9 @@ stops loops: the bridge never relays a message that already carries a tag, so it
 LongFast and LongTurbo) never hear each other. In *Meshtastic-to-Meshtastic* mode the bridge
 uses two Meshtastic radios, A and B, with the same rules; relayed text carries `[MTA]` or
 `[MTB]`. Works on the Pi/Linux bridge, the bridge board (ESP32 / nRF52840) and the phone app,
-not on the wired ESP32 sketch (D). Guide:
+not on the wired ESP32 sketch (D). On the Pi/Linux bridge, `passthrough = true` also lets
+encrypted channels and direct messages cross unchanged, for people who share the channel key
+(or each other's node) on both meshes. Guide:
 [docs/meshtastic-to-meshtastic.md](docs/meshtastic-to-meshtastic.md).
 
 ---
@@ -732,6 +734,8 @@ Every key is optional. Full commented file: [`bridge/config.example.toml`](bridg
 | `tag_from_meshcore` / `tag_from_meshtastic` | `"[MC]"` / `"[MT]"` | prefix on relayed text; must be different and non-empty |
 | `[[channels]] meshtastic / meshtastic_b / direction` | `0 / 0 / "both"` | Meshtastic-to-Meshtastic mode: radio A's slot, radio B's slot, `"both"`, `"a_to_b"` or `"b_to_a"` |
 | `tag_from_meshtastic_a` / `tag_from_meshtastic_b` | `"[MTA]"` / `"[MTB]"` | Meshtastic-to-Meshtastic mode: prefix on text from radio A / from radio B |
+| `passthrough` | `false` | Meshtastic-to-Meshtastic mode: channels with the same name and key on both radios cross as the original encrypted packets, not tagged text ([guide](docs/meshtastic-to-meshtastic.md#8-encrypted-passthrough-channels-and-direct-messages)) |
+| `passthrough_dms` / `passthrough_limit_per_min` | `true` / `20` | with `passthrough`: also pass encrypted direct messages; packets a minute in each direction (1-120) |
 | `meshtastic_name` | `"short"` | show Meshtastic senders by short or long name |
 | `max_bytes_meshcore` / `max_bytes_meshtastic` | `130` / `200` | longer text is split into parts (max 9); lowered automatically for a long MeshCore node name |
 | `send_gap_meshcore` / `send_gap_meshtastic` | `3.0` / `2.0` s | pause between transmissions, protects shared airtime (minimum 1 s) |

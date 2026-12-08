@@ -7,7 +7,7 @@ If you change a rule, change it here first, then in every implementation, and ad
 
 | Version | Where the rules live |
 |---|---|
-| Python bridge | `bridge/meshbridge.py`: `Bridge.on_mc_channel`, `Bridge.on_mt_text`, `Bridge.should_drop`, `split_utf8`, `clean` |
+| Python bridge | `bridge/meshbridge.py`: `Bridge.on_mc_channel`, `Bridge.on_mt_text`, `Bridge.should_drop`, `split_utf8`, `clean`; passthrough: `Bridge.passthrough_drop` |
 | ESP32 sketch | `esp32/meshbridge_esp32/meshbridge_esp32.ino`: `onMeshCoreChannelText`, `onMeshtasticPacket`, `shouldDrop`, `sanitize` |
 | Phone app | `mobile/lib/` (see `mobile/README.md`, "How it works") |
 
@@ -142,3 +142,29 @@ these differences:
 
 Text that already crossed any meshbridge is never relayed again, in either mode, so a chain of
 bridges (e.g. MeshCore → LongFast → LongTurbo) carries a message one hop only.
+
+In this mode a text packet that arrived **via MQTT** (`via_mqtt` set) is not relayed as text:
+it was put on the mesh by an MQTT gateway or by a bridge's encrypted passthrough (section 10).
+
+## 10. Encrypted passthrough (Meshtastic ⇄ Meshtastic, Python only)
+
+`[bridge] passthrough = true`. Instead of re-sending text, the bridge moves the original
+encrypted packets between the radios through their MQTT client proxy (`ServiceEnvelope` in
+`FromRadio.mqttClientProxyMessage` from one radio, the same bytes in
+`ToRadio.mqttClientProxyMessage` to the other). Rules, in order:
+
+| # | Rule | Why |
+|---|---|---|
+| 1 | Only topics with `/2/e/` and an envelope whose packet is `encrypted` | the bridge never handles plaintext |
+| 2 | `from` is either bridge radio → drop | the bridge's own text relays and node info |
+| 3 | `via_mqtt` set → drop | already crossed a bridge or a gateway (the firmware also never uplinks these, and the flag travels over the air, so two bridges can't loop) |
+| 4 | `gateway_id` is not the radio that sent the envelope → drop | only the radio's own uplink |
+| 5 | Same `from` + packet `id` already passed (either direction, `max(dedupe_seconds, 600)` s) → drop | where the meshes overlap, a packet crosses once |
+| 6 | Channel id `PKI` (direct message): only if `passthrough_dms`, `to` is a single node that is not a bridge radio, heard over the air on the **other** radio and not on this one | a DM crosses only towards its recipient |
+| 7 | Other channel ids: only those of a channel pair (in that direction) whose two slots have the same name and key | the same channel on both meshes; other pairs stay tagged text |
+| 8 | `sender_limit_per_min` per original sender, `passthrough_limit_per_min` per direction → drop | airtime |
+
+A passed channel pair is not also relayed as text. Before a DM goes to the other radio, that
+radio is given the sender's public key with `AdminMessage.add_contact` if it doesn't know it (it
+accepts a DM only if it knows both ends). The packet keeps its hop limit; the receiving radio
+puts it on its mesh unchanged.

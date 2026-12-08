@@ -36,6 +36,7 @@ ANNA:  anyone at the trailhead?            ──►   [MTA] ANNA: anyone at the
 5. [Check that it works](#5-check-that-it-works)
 6. [How loops and echoes are prevented](#6-how-loops-and-echoes-are-prevented)
 7. [Troubleshooting](#7-troubleshooting)
+8. [Encrypted passthrough: channels and direct messages](#8-encrypted-passthrough-channels-and-direct-messages) (Pi/Linux)
 
 ## 1. What you need
 
@@ -155,7 +156,8 @@ region and channel slots. At start-up the log shows each radio's preset, e.g.
 
 ## 4. Which channels are bridged
 
-Same rules as the MeshCore bridge: only the channel pairs you list, never direct messages.
+Same rules as the MeshCore bridge: only the channel pairs you list, never direct messages
+(unless you turn on [encrypted passthrough](#8-encrypted-passthrough-channels-and-direct-messages)).
 Slot 0 is each radio's primary channel.
 
 For a message to reach people on the other mesh, the channel it is sent on there must be one
@@ -186,7 +188,7 @@ Both sides speak Meshtastic, so the bridge is careful not to copy its own output
 | Text with any bridge tag (`[MTA]`, `[MTB]`, `[MC]`, `[MT]`) is never relayed | another bridge's relays, and chains of bridges |
 | The same sender + same text is relayed once per 10 minutes, **across both radios** | where the meshes overlap (a node heard by both radios), a message is relayed once and not copied back |
 | Per-sender limit (6 a minute), a pause between transmissions on each radio (2 s), long text split into at most 9 parts | floods and airtime |
-| Direct messages are never relayed or logged | privacy |
+| Direct messages are never relayed as text or logged (with [passthrough](#8-encrypted-passthrough-channels-and-direct-messages) they can cross still encrypted) | privacy |
 | Pi/Linux: refuses to start if both radios are on the same preset, slot and primary channel | bridging a mesh to itself |
 
 A message that already crossed one meshbridge (it carries a tag) is not relayed by a second
@@ -203,3 +205,99 @@ change the tags, use the same ones on every bridge that can hear each other's me
 | The bridge can't see radio B | Bluetooth on, Wi-Fi off, disconnected from every phone, within a few metres of the bridge. |
 | Pi log: "Both Meshtastic radios use the same LoRa preset…" | Exactly that: set radio B to another preset or frequency slot. |
 | Pi: radios A and B swapped after a reboot | Pin each `port` to a `/dev/serial/by-path/...` link. |
+
+## 8. Encrypted passthrough: channels and direct messages
+
+> Pi / Linux / Docker bridge only for now. ⚠️ Untested on real radios.
+
+Say a group moved from LongFast to LongTurbo but kept their private channel "Club" (same name,
+same key), and still have each other's nodes on their phones. With **passthrough** they keep
+talking across the two meshes as if nothing had changed: the bridge carries the **original
+encrypted packets**, so on the other mesh
+
+- a message in "Club" shows up in "Club", from the real sender, with no `[MTA]` tag;
+- a **direct message** reaches its recipient, still end-to-end encrypted;
+- positions, node info and telemetry on "Club" cross too.
+
+The bridge never decrypts anything and never needs your keys: the phones on each mesh decrypt
+the packets themselves. Anyone who doesn't have the key sees nothing, as before.
+
+### Turn it on
+
+```toml
+[bridge]
+mode = "meshtastic-meshtastic"
+passthrough = true
+# passthrough_dms = true            # also pass direct messages (default on)
+# passthrough_limit_per_min = 20    # packets a minute in each direction (1-120)
+
+[[channels]]          # each pair that holds the same channel on both radios passes through
+meshtastic = 1        # radio A's "Club" slot
+meshtastic_b = 1      # radio B's "Club" slot (the slot numbers may differ)
+direction = "both"
+```
+
+1. Put the shared channel on **both bridge radios** with the same name and key (e.g. share the
+   channel QR code / URL from a phone), and list the pair in `[[channels]]`.
+2. Start the bridge. On the first start it turns on what the radios need, and both radios
+   restart once (the bridge restarts with them under systemd):
+   - *MQTT* on, with **Proxy to client** (the radio uses the bridge, never the internet),
+     **Encryption** on, JSON off, map reports off, server address `127.0.0.1` (never
+     contacted);
+   - **Uplink** / **Downlink** on the paired channel slots;
+   - LoRa **Ignore MQTT** off.
+   A radio whose MQTT is already set up to use its own Wi-Fi is left alone: the log says so and
+   the bridge runs with text relay only.
+3. The log then shows `Channels A1 / B1 (Club): same name and key on both meshes, passed
+   through encrypted` and `Encrypted passthrough on (...)`.
+
+Pairs that are **not** the same channel on both radios stay tagged text, as before. For
+example the default primary channels "LongFast" and "LongTurbo" have different names (the
+name follows the preset), so they cross as `[MTA] Name: text`. A pair of channels that is the
+same on both sides crosses only encrypted, never also as text.
+
+### How it works
+
+Meshtastic doesn't let a connected app or computer send a packet under another node's number:
+the radio fills in its own, and then the packet can no longer be decrypted (the sender and
+packet id are part of the encryption). What the firmware does support is **MQTT through the
+client**: the radio hands every packet it hears on an "uplink" channel to the connected client
+as the original encrypted packet, and puts packets it receives back from the client onto its
+mesh unchanged (same sender, packet id, channel and hop limit), marked "via MQTT". The bridge
+acts as the MQTT server for both radios and hands each radio's packets to the other one.
+Nothing goes to the internet.
+
+### Rules
+
+| Rule | Why |
+|---|---|
+| Only encrypted packets, only on paired channels that are the same channel on both radios | nothing else crosses this way |
+| Packets from the bridge's own radios, and packets that already came via MQTT, never cross | loops: the "via MQTT" mark travels with the packet over the air, so a second bridge (or an MQTT gateway) won't send it back |
+| A packet (sender + packet id) crosses once | where the meshes overlap, the same packet reaches both radios |
+| A direct message crosses only if its recipient was heard over the air on the **other** mesh and not on this one | DMs go only where they are needed |
+| 6 packets a minute per sender (`sender_limit_per_min`), 20 a minute each way (`passthrough_limit_per_min`), 2 s between transmissions | airtime: positions and telemetry cross too |
+
+### Direct messages
+
+A Meshtastic radio accepts a direct message from MQTT only if it knows both the sender and the
+recipient. The recipient is on its own mesh; the sender is new to it. So before the first DM
+from someone, the bridge gives the other radio that person's node (with their public key, from
+the radio that heard them). Meshtastic marks such nodes as favourites on the bridge radio, so
+they are not forgotten.
+
+The people messaging each other need each other's public key on their phones/nodes, as for any
+Meshtastic DM. If they used to be on one mesh, they still have it.
+
+### Limits
+
+- **Hops**: the packet keeps the hop limit it had when the bridge heard it. A message that used
+  all its hops to reach the bridge is not repeated on the other mesh.
+- **"Ignore MQTT"**: nodes with *LoRa › Ignore MQTT* on drop everything that came through the
+  bridge. Phones show passed packets with the MQTT (cloud) mark.
+- **Delivery ticks** for DMs may not come back if the acknowledgement travels on a channel that
+  is not the same on both meshes; the message itself still arrives.
+- **Unknown sender key**: a DM whose sender the bridge's radio has never heard (no node info,
+  so no public key) is not passed.
+- **Bridge board and phone app**: not yet; they relay text only.
+- **To turn it off**, set `passthrough = false`. The radios keep MQTT on (harmless: nothing is
+  sent anywhere); turn it off in the Meshtastic app if you use the radios for something else.

@@ -67,6 +67,12 @@ DEFAULTS = {
         "max_name_chars": 20,           # sender names are cut to this length
         "sender_limit_per_min": 6,      # per-sender flood limit (0 = off)
         "log_messages": False,          # True = log message text at INFO (ends up in the journal)
+        # Meshtastic-to-Meshtastic only: forward the original encrypted packets
+        # of channels that have the same name and key on both radios (and
+        # direct messages), instead of re-sending their text with a tag.
+        "passthrough": False,
+        "passthrough_dms": True,        # with passthrough: also forward encrypted direct messages
+        "passthrough_limit_per_min": 20,  # packets a minute, per direction
     },
     "channels": [{"meshcore": 0, "meshtastic": 0, "direction": "both"}],
 }
@@ -136,6 +142,7 @@ _LIMITS = {
     "dedupe_seconds": (0, 86400),
     "max_name_chars": (4, 40),
     "sender_limit_per_min": (0, 60),
+    "passthrough_limit_per_min": (1, 120),
 }
 
 
@@ -164,6 +171,12 @@ def validate_bridge(b: dict):
         raise SystemExit("ignore_prefixes must be a list of strings")
     if not isinstance(b.get("tag", ""), str):
         raise SystemExit("tag must be a string")
+    for key in ("passthrough", "passthrough_dms"):
+        if not isinstance(b[key], bool):
+            raise SystemExit(f"{key} must be true or false")
+    if b["passthrough"] and b.get("mode", MODE_MC_MT) != MODE_MT_MT:
+        log.warning("[bridge] passthrough only works in meshtastic-meshtastic mode; ignored")
+        b["passthrough"] = False
 
 
 # --------------------------------------------------------------------------- helpers
@@ -358,6 +371,154 @@ def describe_lora(iface) -> str:
         return "LoRa settings unknown"
 
 
+# --------------------------------------------------------------------------- encrypted passthrough
+#
+# Meshtastic firmware does not let a client send a packet under another node's
+# number: it rewrites "from", so a re-sent encrypted packet could no longer be
+# decrypted (the nonce includes the sender and packet id). What it does allow
+# is MQTT through the client ("client proxy"): a radio hands the client every
+# packet it hears as the original encrypted bytes in a ServiceEnvelope, and
+# puts an envelope it gets back onto its mesh unchanged (same sender, packet id,
+# channel hash and hop limit), marked "via MQTT". The bridge plays the MQTT
+# broker for its two radios and passes envelopes from one to the other. It never
+# sees the keys or the text: end devices decrypt the packets themselves.
+
+MQTT_PROXY_ADDRESS = "127.0.0.1"  # never contacted; a private address lets every packet be uplinked
+PKI_CHANNEL_ID = "PKI"            # channel id of encrypted direct messages in an envelope
+
+
+def preset_channel_name(lora) -> str:
+    """The name the firmware uses for a primary channel with no name of its own:
+    the preset's display name ("LongFast", "LongMod", ...), or "Custom"."""
+    try:
+        from meshtastic.protobuf import config_pb2
+        if not lora.use_preset:
+            return "Custom"
+        name = config_pb2.Config.LoRaConfig.ModemPreset.Name(lora.modem_preset)
+    except Exception:
+        return ""
+    if name == "LONG_MODERATE":
+        return "LongMod"
+    return "".join(w.capitalize() for w in name.split("_"))
+
+
+def channel_identity(iface, slot: int) -> tuple[str, bytes] | None:
+    """(channel id, key) of an enabled channel slot, or None. Two channels with
+    the same id and key are the same channel to Meshtastic: same channel hash,
+    so a packet sent on one is decrypted by the other."""
+    try:
+        from meshtastic.protobuf import channel_pb2
+        node = iface.localNode
+        ch = next((c for c in (node.channels or []) if c.index == slot), None)
+        if ch is None or ch.role == channel_pb2.Channel.Role.DISABLED:
+            return None
+        name = ch.settings.name or preset_channel_name(node.localConfig.lora)
+        return (name, bytes(ch.settings.psk)) if name else None
+    except Exception:
+        return None
+
+
+def parse_envelope(topic: str, data: bytes):
+    """The MeshPacket of an encrypted MQTT envelope, with its channel id and
+    gateway id, or None for anything else (map reports, JSON, plaintext)."""
+    if "/2/e/" not in (topic or ""):
+        return None
+    try:
+        from meshtastic.protobuf import mqtt_pb2
+        env = mqtt_pb2.ServiceEnvelope()
+        env.ParseFromString(bytes(data))
+    except Exception:
+        return None
+    if not env.HasField("packet") or env.packet.WhichOneof("payload_variant") != "encrypted":
+        return None
+    return env
+
+
+def _node_by_num(iface, num):
+    try:
+        return (iface.nodesByNum or {}).get(num)
+    except Exception:
+        return None
+
+
+def passthrough_changes(iface, uplink: set[int], downlink: set[int]) -> tuple[list[str], str | None]:
+    """What a radio still needs for passthrough: MQTT through the client, with
+    encrypted envelopes; MQTT packets not ignored; uplink / downlink on the
+    given channel slots. Edits the interface's copy of the settings and
+    returns (what changed, conflict). Nothing is written to the radio here."""
+    node = iface.localNode
+    mqtt = node.moduleConfig.mqtt
+    if mqtt.enabled and not mqtt.proxy_to_client_enabled:
+        return [], ("its MQTT module talks to a server over its own network connection; turn MQTT off "
+                    "on that radio (or turn on \"proxy to client\")")
+    changes = []
+    want = {"enabled": True, "proxy_to_client_enabled": True, "encryption_enabled": True,
+            "json_enabled": False, "map_reporting_enabled": False, "address": MQTT_PROXY_ADDRESS}
+    for field, value in want.items():
+        if getattr(mqtt, field) != value:
+            setattr(mqtt, field, value)
+            if "mqtt" not in changes:
+                changes.append("mqtt")
+    lora = node.localConfig.lora
+    if lora.ignore_mqtt:
+        lora.ignore_mqtt = False
+        changes.append("lora")
+    for slot in sorted(uplink | downlink):
+        ch = next((c for c in (node.channels or []) if c.index == slot), None)
+        if ch is None:
+            continue
+        changed = False
+        if slot in uplink and not ch.settings.uplink_enabled:
+            ch.settings.uplink_enabled = changed = True
+        if slot in downlink and not ch.settings.downlink_enabled:
+            ch.settings.downlink_enabled = changed = True
+        if changed:
+            changes.append(f"channel {slot}")
+    return changes, None
+
+
+def write_passthrough_settings(iface, changes: list[str]):
+    """Writes the settings passthrough_changes() edited, in one transaction
+    (the radio restarts once at the end)."""
+    node = iface.localNode
+    node.beginSettingsTransaction()
+    for change in changes:
+        if change in ("mqtt", "lora"):
+            node.writeConfig(change)
+        else:
+            node.writeChannel(int(change.split()[1]))
+    node.commitSettingsTransaction()
+
+
+def send_envelope(iface, topic: str, data: bytes):
+    """Gives an MQTT envelope to a radio as if from its MQTT server."""
+    from meshtastic.protobuf import mesh_pb2
+    msg = mesh_pb2.ToRadio()
+    msg.mqttClientProxyMessage.topic = topic
+    msg.mqttClientProxyMessage.data = data
+    iface._sendToRadio(msg)
+
+
+def add_contact(iface, num: int, user: dict) -> bool:
+    """Adds a node (with its public key) to a radio's node list, so the radio
+    accepts direct messages between it and its own mesh."""
+    try:
+        from google.protobuf import json_format
+        from meshtastic.protobuf import admin_pb2, mesh_pb2
+        u = json_format.ParseDict({k: v for k, v in user.items() if k != "raw"}, mesh_pb2.User(),
+                                  ignore_unknown_fields=True)
+        if not u.public_key:
+            return False
+        msg = admin_pb2.AdminMessage()
+        msg.add_contact.node_num = num
+        msg.add_contact.user.CopyFrom(u)
+        iface.localNode._sendAdmin(msg)
+        return True
+    except Exception as e:
+        log.warning("Could not add node !%08x to a radio's node list: %s", num, e)
+        return False
+
+
 # --------------------------------------------------------------------------- bridge
 
 class Bridge:
@@ -403,6 +564,18 @@ class Bridge:
         tags = [self.b["tag_from_meshcore"], self.b["tag_from_meshtastic"], self.b["tag_from_meshtastic_a"],
                 self.b["tag_from_meshtastic_b"], self.b.get("tag", "")]
         self.tags = [t for t in tags if t]
+        # Encrypted passthrough (Meshtastic-to-Meshtastic): per side ("a" =
+        # heard by radio A, going to B), the channel ids passed through and
+        # the source slots whose text relay that replaces.
+        self.passthrough = self.mt_mt and bool(self.b["passthrough"])
+        self.pt_ids: dict[str, set[str]] = {"a": set(), "b": set()}
+        self.pt_slots: dict[str, set[int]] = {"a": set(), "b": set()}
+        self.pt_dms = False
+        self.pt_seen = Deduper(max(float(self.b["dedupe_seconds"]), 600.0))
+        self.pt_sender_limit = RateLimiter(int(self.b["sender_limit_per_min"]))
+        self.pt_dir_limit = RateLimiter(int(self.b["passthrough_limit_per_min"]))
+        self.pt_contacts: dict[str, set[int]] = {"a": set(), "b": set()}  # nodes we added to a radio's list
+        self.pt_count = {"a": 0, "b": 0}
 
     # ---------------------------------------------------------------- startup
 
@@ -457,6 +630,8 @@ class Bridge:
         # radio is still connecting are ignored by on_mt_text (unknown radio).
         pub.subscribe(self.on_mt_text, "meshtastic.receive.text")
         pub.subscribe(self.on_mt_lost, "meshtastic.connection.lost")
+        if self.passthrough:
+            pub.subscribe(self.on_mqtt_proxy, "meshtastic.mqttclientproxymessage")
         c = self.cfg[which]
         if c["transport"] == "ble":
             import meshtastic.ble_interface
@@ -618,6 +793,10 @@ class Bridge:
             ch = packet.get("channel", 0)
             if ch not in targets:
                 return
+            if self.mt_mt and packet.get("viaMqtt"):
+                return  # came over MQTT: another bridge's passthrough (or ours), or an MQTT gateway
+            if self.passthrough and ch in self.pt_slots[side]:
+                return  # this channel crosses as the original encrypted packets
             text = clean((packet.get("decoded") or {}).get("text", ""))
             node = (interface.nodes or {}).get(packet.get("fromId") or "", {})
             user = node.get("user") or {}
@@ -669,6 +848,180 @@ class Bridge:
         if self.loop:
             self.loop.call_soon_threadsafe(self.fail)
 
+    # ---------------------------------------------------------------- encrypted passthrough
+
+    def plan_passthrough(self) -> dict[str, tuple[set[int], set[int]]]:
+        """Decides which [[channels]] pairs pass through encrypted: those whose
+        two slots hold the same channel (name and key). Fills pt_ids / pt_slots
+        and returns, per radio, the slots that need uplink and downlink on."""
+        need: dict[str, tuple[set[int], set[int]]] = {"a": (set(), set()), "b": (set(), set())}
+        for m in self.cfg["channels"]:
+            sa, sb = m["meshtastic"], m["meshtastic_b"]
+            ia, ib = channel_identity(self.mt, sa), channel_identity(self.mt_b, sb)
+            if ia is None or ia != ib:
+                log.info("Channels A%d / B%d: not the same name and key on both radios; "
+                         "their messages cross as tagged text", sa, sb)
+                continue
+            for side, src, dst in (("a", sa, sb), ("b", sb, sa)):
+                if m["direction"] in ("both", "a_to_b" if side == "a" else "b_to_a"):
+                    self.pt_ids[side].add(ia[0])
+                    self.pt_slots[side].add(src)
+                    need[side][0].add(src)                      # source radio: uplink
+                    need["b" if side == "a" else "a"][1].add(dst)  # other radio: downlink
+            log.info("Channels A%d / B%d (%s): same name and key on both meshes, passed through encrypted",
+                     sa, sb, clean(ia[0], 40))
+        self.pt_dms = bool(self.b["passthrough_dms"])
+        if self.pt_dms:
+            # The firmware hands over direct messages only if some channel has
+            # uplink on, and takes them only if some channel has downlink on.
+            for up, down in need.values():
+                if not up:
+                    up.add(0)
+                if not down:
+                    down.add(0)
+        return need
+
+    def _passthrough_off(self, why: str):
+        log.error("Encrypted passthrough is off: %s. Text relay continues.", why)
+        self.passthrough = self.pt_dms = False
+        self.pt_ids = {"a": set(), "b": set()}
+        self.pt_slots = {"a": set(), "b": set()}
+
+    def setup_passthrough(self):
+        """Checks both radios' settings for passthrough and writes what is
+        missing (once). Writing restarts the radios, so the bridge then exits
+        and systemd starts it again."""
+        need = self.plan_passthrough()
+        if not any(self.pt_ids.values()) and not self.pt_dms:
+            self._passthrough_off("no channel pair has the same name and key on both radios")
+            return
+        pending = []
+        for side, iface, label in (("a", self.mt, "A"), ("b", self.mt_b, "B")):
+            changes, conflict = passthrough_changes(iface, *need[side])
+            if conflict:
+                self._passthrough_off(f"Meshtastic {label}: {conflict}")
+                return
+            if changes:
+                pending.append((iface, label, changes))
+        if not pending:
+            log.info("Encrypted passthrough on (channels A -> B: %s; B -> A: %s; direct messages: %s)",
+                     ", ".join(sorted(self.pt_ids["a"])) or "none", ", ".join(sorted(self.pt_ids["b"])) or "none",
+                     "yes" if self.pt_dms else "no")
+            return
+        marker = os.path.join(os.environ.get("STATE_DIRECTORY") or os.path.expanduser("~"),
+                              "passthrough-setup-%08x-%08x" % (self.mt_my_num or 0, self.mt_b_my_num or 0))
+        try:
+            recent = time.time() - os.path.getmtime(marker) < 900
+        except OSError:
+            recent = False
+        if recent:
+            self._passthrough_off("the radios were set up for it a few minutes ago, but their settings "
+                                  "did not stick (" + "; ".join(f"{l}: {', '.join(c)}" for _, l, c in pending) + ")")
+            return
+        try:
+            with open(marker, "w"):
+                pass
+        except OSError:
+            log.warning("Could not write %s; a radio that refuses the settings may be set up again on every start",
+                        marker)
+        for iface, label, changes in pending:
+            log.warning("Meshtastic %s: turning on what encrypted passthrough needs (%s)", label, ", ".join(changes))
+            write_passthrough_settings(iface, changes)
+        raise RuntimeError("The radios were set up for encrypted passthrough and restart now. The bridge starts "
+                           "again by itself under systemd (otherwise run it again in a minute).")
+
+    def _is_local(self, side: str, num) -> bool:
+        """Whether node `num` is on the mesh of radio `side` ("a"/"b"): heard
+        over the air there, not only via MQTT or added by us."""
+        iface = self.mt if side == "a" else self.mt_b
+        node = _node_by_num(iface, num)
+        return bool(node and node.get("user") and not node.get("viaMqtt") and num not in self.pt_contacts[side])
+
+    def passthrough_drop(self, side: str, env) -> str | None:
+        """Why an envelope from radio `side` is not passed on (None = pass)."""
+        p = env.packet
+        frm, ours = getattr(p, "from"), (self.mt_my_num, self.mt_b_my_num)
+        other = "b" if side == "a" else "a"
+        if frm in ours:
+            return "from one of the bridge's radios"
+        if p.via_mqtt:
+            return "came via MQTT"
+        src_num = self.mt_my_num if side == "a" else self.mt_b_my_num
+        if src_num is None or env.gateway_id != "!%08x" % src_num:
+            return "not from the radio itself"
+        key = f"{frm}:{p.id}"
+        if key in self.pt_seen:
+            return "duplicate"
+        if env.channel_id == PKI_CHANNEL_ID:
+            if not self.pt_dms:
+                return "direct messages are not passed through"
+            if p.to in ours or p.to == 0xFFFFFFFF:
+                return "not a direct message to someone else"
+            if not self._is_local(other, p.to) or self._is_local(side, p.to):
+                return "recipient is not on the other mesh"
+        elif env.channel_id not in self.pt_ids[side]:
+            return "channel is not passed through"
+        if not self.pt_sender_limit.allow(f"pt:{frm}"):
+            return "sender rate limit"
+        if not self.pt_dir_limit.allow(side):
+            return "passthrough limit"
+        self.pt_seen.add(key)
+        return None
+
+    def on_mqtt_proxy(self, proxymessage, interface):  # runs in meshtastic's thread
+        try:
+            if not self.passthrough:
+                return
+            if interface is not None and interface is self.mt:
+                side = "a"
+            elif interface is not None and interface is self.mt_b:
+                side = "b"
+            else:
+                return
+            env = parse_envelope(proxymessage.topic, proxymessage.data)
+            if env is None:
+                return
+            p = env.packet
+            why = self.passthrough_drop(side, env)
+            src, dst = ("MT-A", "MT-B") if side == "a" else ("MT-B", "MT-A")
+            what = "DM" if env.channel_id == PKI_CHANNEL_ID else "channel " + clean(env.channel_id, 40)
+            if why:
+                log.debug("PT %s %s !%08x#%08x dropped (%s)", src, what, getattr(p, "from"), p.id, why)
+                return
+            log.debug("PT %s -> %s %s !%08x#%08x (%d bytes)", src, dst, what, getattr(p, "from"), p.id,
+                      len(p.encrypted))
+            self.loop.call_soon_threadsafe(self._spawn, self._pt_forward(side, env, proxymessage.topic,
+                                                                         bytes(proxymessage.data)))
+        except Exception:
+            log.exception("error handling a Meshtastic MQTT proxy message")
+
+    async def _pt_forward(self, side: str, env, topic: str, data: bytes):
+        other = "b" if side == "a" else "a"
+        if env.channel_id == PKI_CHANNEL_ID:
+            # The receiving radio takes a direct message only if it knows both
+            # ends. The recipient is on its mesh; the sender may be new to it.
+            frm = getattr(env.packet, "from")
+            if not await asyncio.to_thread(self._ensure_contact, side, other, frm):
+                log.debug("PT DM from !%08x dropped (its public key is unknown)", frm)
+                return
+        self.pt_count[side] += 1
+        await self._enqueue(self.to_mt_b if side == "a" else self.to_mt, ("raw", topic, data))
+
+    def _ensure_contact(self, src_side: str, dst_side: str, num: int) -> bool:
+        dst = self.mt if dst_side == "a" else self.mt_b
+        known = _node_by_num(dst, num)
+        if num in self.pt_contacts[dst_side] or ((known or {}).get("user") or {}).get("publicKey"):
+            return True
+        if len(self.pt_contacts[dst_side]) >= 500:
+            return False
+        src = self.mt if src_side == "a" else self.mt_b
+        user = (_node_by_num(src, num) or {}).get("user") or {}
+        if not user.get("publicKey") or not add_contact(dst, num, user):
+            return False
+        self.pt_contacts[dst_side].add(num)
+        log.info("Added node !%08x to Meshtastic %s's node list (for direct messages)", num, dst_side.upper())
+        return True
+
     # ---------------------------------------------------------------- senders
 
     async def _enqueue(self, q: asyncio.Queue, item):
@@ -692,10 +1045,14 @@ class Bridge:
     async def mt_sender(self, which: str = "a"):
         q = self.to_mt_b if which == "b" else self.to_mt
         while True:
-            ch, text = await q.get()
+            item = await q.get()
             iface = self.mt_b if which == "b" else self.mt
             try:
-                await asyncio.to_thread(iface.sendText, text, channelIndex=ch, wantAck=False)
+                if item[0] == "raw":  # encrypted passthrough: hand the envelope to the radio
+                    await asyncio.to_thread(send_envelope, iface, item[1], item[2])
+                else:
+                    ch, text = item
+                    await asyncio.to_thread(iface.sendText, text, channelIndex=ch, wantAck=False)
             except Exception:
                 log.exception("Meshtastic send failed")
             await asyncio.sleep(self.b["send_gap_meshtastic"])
@@ -706,8 +1063,13 @@ class Bridge:
         """Every 30 s confirm both radios still answer; pet the systemd watchdog
         only when they do. Any failure ends the process so systemd restarts it
         and auto-detect finds the boards again (also after re-plugging)."""
-        misses = 0
+        misses = rounds = 0
         while not self.stop.is_set():
+            rounds += 1
+            if self.passthrough and rounds % 30 == 0 and any(self.pt_count.values()):
+                log.info("Encrypted passthrough, last 15 min: %d packet(s) A -> B, %d B -> A",
+                         self.pt_count["a"], self.pt_count["b"])
+                self.pt_count = {"a": 0, "b": 0}
             ok = True
             for path in (self.mc_port, self.mt_port, self.mt_b_port):
                 if path and not os.path.exists(path):
@@ -758,6 +1120,8 @@ class Bridge:
             if self.mt_my_num is not None and self.mt_my_num == self.mt_b_my_num:
                 raise RuntimeError("[meshtastic] and [meshtastic_b] point at the same radio")
             self.check_different_meshes()
+            if self.passthrough:
+                await asyncio.to_thread(self.setup_passthrough)
             tasks = [asyncio.create_task(self.mt_sender("a")), asyncio.create_task(self.mt_sender("b"))]
         else:
             mc_port, mt_port = await self.detect_ports()
