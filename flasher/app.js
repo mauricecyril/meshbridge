@@ -7,7 +7,7 @@
 // file names and pictures must match strict patterns.
 
 const FILE_RE = /^[A-Za-z0-9._+-]{1,100}$/;
-const PICTURES = new Set(["cube", "devkit", "xiao", "heltec", "core", "nrf"]);
+const PICTURES = new Set(["cube", "devkit", "xiao", "heltec", "core", "stick", "nrf"]);
 
 const $ = (id) => document.getElementById(id);
 

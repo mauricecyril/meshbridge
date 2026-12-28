@@ -75,6 +75,7 @@ void otaPhoneGone() {}
 void otaCommand(int, char **, uint8_t replyTo) { out(replyTo, "err ota updates need ENABLE_BLE_CONTROL"); }
 void otaStatusLine(uint8_t) {}
 const char *otaMode() { return "none"; }
+int otaPercent() { return -1; }
 bool otaSigned() { return false; }
 
 // ===========================================================================
@@ -113,6 +114,7 @@ static uint32_t s_pendingSince = 0;
 
 const char *otaMode() { return esp_ota_get_next_update_partition(nullptr) ? "esp" : "none"; }
 bool otaSigned() { return !otaKeyUnset(OTA_PUBLIC_KEY); }
+int otaPercent() { return s.active && s.rx.size ? (int)((uint64_t)s.rx.next * 100 / s.rx.size) : -1; }
 
 static void stopTransfer() {
   if (!s.active) return;
@@ -348,6 +350,7 @@ void otaData(const Event &e) {
 static const uint8_t DFU_MAGIC_OTA_RESET = 0xA8;
 
 const char *otaMode() { return "dfu"; }
+int otaPercent() { return -1; }  // the bootloader receives it
 bool otaSigned() { return false; }  // the bootloader installs any valid package
 
 void otaBegin() { ownerAtBoot(); }

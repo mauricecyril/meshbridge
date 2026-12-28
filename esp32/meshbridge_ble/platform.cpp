@@ -99,7 +99,13 @@ void hwSavePairFailures(uint8_t n) {
 void hwLock() { portENTER_CRITICAL(&s_lock); }
 void hwUnlock() { portEXIT_CRITICAL(&s_lock); }
 
-void hwButtonBegin(int pin) { pinMode(pin, INPUT_PULLUP); }
+void hwButtonBegin(int pin) {
+#if CONFIG_IDF_TARGET_ESP32
+  // GPIO 34-39 have no internal pull-up; boards with a button there bring their own.
+  if (pin >= 34) { pinMode(pin, INPUT); return; }
+#endif
+  pinMode(pin, INPUT_PULLUP);
+}
 bool hwButtonPressed(int pin) { return digitalRead(pin) == LOW; }
 
 // ===========================================================================

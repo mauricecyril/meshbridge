@@ -215,7 +215,12 @@ struct Settings {
   uint8_t pinTyped;          // bit per RadioId: see pinTyped() (was reserved: older firmware saved 0)
   uint16_t tun[TUN_SLOTS];   // relay settings, indexed by TunableId
   char tags[TAG_COUNT][TAG_MAX_BYTES + 1];  // indexed by TagId
-  uint8_t reserved2[4];      // zero
+  // The bridge's own screen (screen_logic.h); 0 in each = the default, which is
+  // also what firmware without a screen saved here. Out-of-range = default.
+  uint8_t screenOff;         // index into SCREEN_OFF
+  uint8_t screenBright;      // index into SCREEN_BRIGHT
+  uint8_t screenFlip;        // 1 = upside down
+  uint8_t reserved2;         // zero
 };
 static const uint16_t SETTINGS_VERSION = 3;
 

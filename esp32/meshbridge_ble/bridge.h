@@ -2,6 +2,7 @@
 //
 //   radios.cpp   Bluetooth central: finds, pairs with and talks to the two radios
 //   control.cpp  the phone app's control service and the USB serial console
+//   screen.cpp   the button and, on boards that have one, the screen
 //   bridge.cpp   settings storage, the relay rules, and the main loop
 //
 // Threads: the NimBLE Bluetooth stack calls our callbacks from its own task.
@@ -11,6 +12,7 @@
 #pragma once
 #include <Arduino.h>
 #include "settings.h"
+#include "screen_logic.h"  // RadioView, PhoneView
 
 // Release builds set MB_FW_VERSION (e.g. "0.2.0+g1a2b3c4"); see ci.yml.
 #ifdef MB_FW_VERSION
@@ -94,8 +96,12 @@ void passthroughReplan();  // after a settings change
 bool passthroughSkipsText(int side, uint8_t slot);  // side 0 = heard by A, 1 = heard by B
 
 // Counters shown by "status".
-struct Stats { uint32_t toMt, toMc, dropped, eventsLost, ptAtoB, ptBtoA; };
+struct Stats {
+  uint32_t toMt, toMc, dropped, eventsLost, ptAtoB, ptBtoA;
+  uint32_t lastToMt, lastToMc;  // millis() of the last message sent into each (for the screen)
+};
 extern Stats g_stats;
+uint8_t relayQueued(RadioId r);  // messages waiting to be sent into this radio
 
 // ---------------------------------------------------------------------------
 // Radios (radios.cpp)
@@ -108,6 +114,7 @@ bool radiosProvidePin(RadioId r, uint32_t pin);  // false if the radio is not as
 bool radioReady(RadioId r);
 bool radioHasAddress(RadioId r);
 void radioStatusLine(RadioId r, uint8_t sinks);
+void radioView(RadioId r, RadioView &v);  // for the screen
 bool radioSend(RadioId r, uint8_t channel, const char *text);
 void startUserScan(uint32_t seconds);
 bool isRadioAddress(const char *addr);   // true for either configured radio
@@ -132,4 +139,11 @@ void controlNotify(const char *line, size_t len);  // to the phone, if paired an
 void openPairingWindow(uint32_t seconds, bool byOwner);
 void controlEnsurePasskey();  // after Bluetooth starts: first random passkey
 bool phoneConnected();
+void phoneView(PhoneView &v);  // for the screen (passkey included: show it only at the board)
 void handleCommand(char *line, uint8_t replyTo);
+
+// ---------------------------------------------------------------------------
+// Button and screen (screen.cpp)
+// ---------------------------------------------------------------------------
+void screenBegin();             // after the settings are loaded
+void screenPoll(uint32_t now);  // in loop()

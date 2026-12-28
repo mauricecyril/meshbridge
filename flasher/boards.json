@@ -16,6 +16,9 @@
        "boot": "Hold PRG, press and release RST, then release PRG."}
     ]},
     {"title": "ESP32 boards", "boards": [
+      {"slug": "m5stick", "picture": "stick", "name": "M5Stack M5Stick (the original, black and white screen)",
+       "pair": "Hold the front button for 1 second. The passkey then shows on the screen.",
+       "boot": "Unplug, then plug in again and retry. Some USB cables only charge: try another cable."},
       {"slug": "m5stack_atom", "picture": "cube", "name": "M5Stack Atom Lite / Atom Matrix",
        "pair": "Hold the top button for 1 second.",
        "boot": "Unplug, then plug in again and retry. Some USB cables only charge: try another cable."},
