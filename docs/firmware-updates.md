@@ -210,6 +210,21 @@ Radios, channel pairs, pairings and the passkey are kept.
 > second), let the app reconnect, and tap **Try again**. Signed releases don't need this on
 > ESP32 boards. See [Security](#10-security) for why.
 
+**Moving an M5Stick from the *ESP32 DevKit* build to its own.** **Newest from GitHub** always gets
+the build the bridge runs now, so a bridge on the plain ESP32 build stays on it. To get the screen
+and button, change over once, without a cable and without losing settings:
+
+1. On the phone's browser, download `meshbridge_ble-m5stick.bin` from the
+   [firmware-test-build release](https://github.com/mauricecyril/meshbridge/releases/tag/firmware-test-build)
+   (not the `bootloader` or `partitions` file).
+2. Switch the M5Stick off and on, and let the app reconnect. Unplug it first (it has a battery),
+   then press the reset button on its side twice quickly for off, and once for on.
+3. Within 5 minutes: **Bridge board → Firmware → Update → Choose a .bin file on this phone**.
+
+After that, **Newest from GitHub** finds the M5Stick build by itself. A bridge that only installs
+signed firmware refuses this step (the signature names the board): use USB instead, which erases
+the settings. Only do this on an M5Stick: the app can't tell which board a plain ESP32 build runs on.
+
 **What happens if the update fails?**
 
 | When | What the bridge does | What you do |

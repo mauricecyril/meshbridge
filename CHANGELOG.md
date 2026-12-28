@@ -26,8 +26,9 @@ All notable changes. The project is pre-1.0: settings and behaviour may still ch
   passkey and the settings. Press the button for the next screen, hold it for 1 second to choose or
   to pair a phone.
 - **Bridge board: firmware for the original M5Stick.** A bridge running the plain *ESP32 DevKit*
-  build on an M5Stick must be flashed once over USB with the M5Stick build, which erases it, so set
-  up the radios again afterwards. From then on the phone app updates it.
+  build on an M5Stick changes over once, from the phone app with **Choose a .bin file**
+  ([how](docs/firmware-updates.md#6-updating-from-the-phone-app-no-cable)), and keeps its settings.
+  From then on **Newest from GitHub** updates it.
 - **Every relay setting is user-configurable, with limits, recommended values and warnings**
   ([README, section 8](README.md#8-all-settings)). The **per-sender limit** (messages a minute
   relayed from one person, recommended 6, 0-60, 0 = off) can now be changed on every bridge:
