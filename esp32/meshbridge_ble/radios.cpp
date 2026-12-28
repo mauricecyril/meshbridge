@@ -30,6 +30,8 @@
 // our links is pairing we announce "keyboard only" so the radio picks that
 // method, and we answer with the stored PIN. If no PIN is stored we ask on
 // the console and in the app ("pin-needed mt") and wait up to 30 s for it.
+// A PIN typed that way is used once and not stored: radios that show a PIN
+// make a new one for every pairing.
 // The rest of the time we announce "display only", so a phone pairing with
 // our control service has to type the passkey we hold (see control.cpp).
 
@@ -128,16 +130,23 @@ class RadioLink : public NimBLEClientCallbacks {
     // 30-50 ms connection interval; the link counts as lost after 4 s of
     // silence (supervision timeout), so a radio that loses power or reboots
     // is noticed within seconds and the reconnect starts at once.
-    m_client->setConnectionParams(24, 40, 0, 400);
+    // While connecting, listen 60 ms out of every 100 ms (default: always), so
+    // the phone can still reach us meanwhile.
+    m_client->setConnectionParams(24, 40, 0, 400, 160, 96);
     restart();
   }
 
   // Re-reads the radio's settings and starts over (also after a change).
   void restart() {
+    // Can be called in any state, also half-way through connecting or pairing
+    // ("pair" again, a new PIN): stop that attempt and give up the pairing
+    // turn, or neither radio could ever start connecting again.
+    if (m_state == LINK_CONNECTING) m_client->cancelConnect();
+    releasePairing();
     disconnect();
+    resetProtocol();
     m_failures = 0;
     m_refusals = 0;
-    m_pinWaiting = false;
     const char *addr = g_settings.radio[m_id].addr;
     hwLock();
     strlcpy(s_targets[m_id], addr, sizeof(s_targets[m_id]));
@@ -150,9 +159,11 @@ class RadioLink : public NimBLEClientCallbacks {
   bool ready() const { return m_state == LINK_READY; }
   bool hasAddress() const { return g_settings.radio[m_id].addr[0] != 0; }
 
-  void providePin(uint32_t pin) {
-    if (!m_pinWaiting) return;
+  // Answers the radio's request for its PIN. False if it is not asking.
+  bool providePin(uint32_t pin) {
+    if (!m_pinWaiting) return false;
     m_pinWaiting = false;
+    m_pinTyped = true;
     // Same as NimBLEDevice::injectPassKey(), which needs a connection-info
     // object we cannot keep; the connection handle is enough.
     ble_sm_io io = {};
@@ -160,6 +171,7 @@ class RadioLink : public NimBLEClientCallbacks {
     io.passkey = pin;
     ble_sm_inject_io(m_pendingHandle, &io);
     out(TO_ALL, "log %s: PIN entered", radioName(m_id, g_settings.mode));
+    return true;
   }
 
   void statusLine(uint8_t sinks) {
@@ -225,7 +237,12 @@ class RadioLink : public NimBLEClientCallbacks {
         break;
       }
       case EV_RADIO_CONNECTED:
-        if (m_state != LINK_CONNECTING) break;
+        if (m_state != LINK_CONNECTING) {
+          // We gave up on this attempt just as it succeeded: don't keep a link
+          // nobody uses (the radio would be busy, and we could not reconnect).
+          if (m_state < LINK_CONNECTING) disconnect();
+          break;
+        }
         m_seq = e.seq;
         setState(LINK_SECURING);
         m_deadline = millis() + SECURE_MS;
@@ -237,15 +254,19 @@ class RadioLink : public NimBLEClientCallbacks {
         break;
       case EV_RADIO_SECURED:
         if (m_state != LINK_SECURING || e.seq != m_seq) break;
-        // With a PIN stored, the link must be authenticated with it. A
+        // If the radio has a PIN, the link must be authenticated with it. A
         // device that pairs "Just Works" instead (no PIN) at the radio's
         // address is not the radio we paired with: don't talk to it, and
         // don't keep its keys.
-        if (g_settings.radio[m_id].pin != NO_PIN && !(e.len && e.data[0])) {
+        if ((m_pinTyped || pinRequired(g_settings, m_id)) && !(e.len && e.data[0])) {
           NimBLEDevice::deleteBond(m_peer);
           fail("not_secure", "paired without the PIN; refused (if the radio is set to No PIN, clear the PIN: pin "
                              "<mt|mc> none)");
           break;
+        }
+        if (m_pinTyped && !pinTyped(g_settings, m_id)) {
+          setPinTyped(g_settings, m_id, true);
+          saveSettings();
         }
         releasePairing();
         setState(LINK_SETUP);
@@ -263,7 +284,8 @@ class RadioLink : public NimBLEClientCallbacks {
         if (e.seq != m_seq || m_state < LINK_SECURING) break;
         // A radio that drops the link while pairing has refused it: wrong
         // PIN, or it still holds an old pairing with us.
-        if (m_state == LINK_SECURING) fail("wrong_pin", "pairing refused (wrong PIN, or the radio remembers an old pairing)");
+        if (m_pinWaiting) fail("pin_timeout", "no PIN entered in time");
+        else if (m_state == LINK_SECURING) fail("wrong_pin", "pairing refused (wrong PIN, or the radio remembers an old pairing)");
         else fail("link_lost", "link lost");
         break;
       case EV_RADIO_DATA:
@@ -346,6 +368,7 @@ class RadioLink : public NimBLEClientCallbacks {
   void connectNow(uint32_t now) {
     // Pairing method switch: we type the radio's PIN (see top of file).
     s_pairingOwner = this;
+    m_pinTyped = false;
     NimBLEDevice::setSecurityIOCap(BLE_HS_IO_KEYBOARD_ONLY);
     setState(LINK_CONNECTING);
     m_deadline = now + CONNECT_MS;
@@ -395,6 +418,7 @@ class RadioLink : public NimBLEClientCallbacks {
   NimBLEAddress m_peer;
   volatile uint16_t m_pendingHandle = 0;
   volatile bool m_pinWaiting = false;
+  bool m_pinTyped = false;  // this attempt used a PIN someone typed when asked
   volatile uint32_t m_connCounter = 0;
   uint32_t m_seq = 0;
   bool m_found = false;
@@ -716,7 +740,7 @@ void radiosRestart(int which) {
   if (which != RADIO_MT) linkFor(RADIO_MC)->restart();
 }
 
-void radiosProvidePin(RadioId r, uint32_t pin) { linkFor(r)->providePin(pin); }
+bool radiosProvidePin(RadioId r, uint32_t pin) { return linkFor(r)->providePin(pin); }
 bool radioReady(RadioId r) { return linkFor(r)->ready(); }
 void radioStatusLine(RadioId r, uint8_t sinks) { linkFor(r)->statusLine(sinks); }
 uint32_t meshcoreClock() { return s_mc.clock(); }

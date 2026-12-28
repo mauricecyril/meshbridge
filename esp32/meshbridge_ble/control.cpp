@@ -56,6 +56,10 @@ static uint8_t s_savedFailures = 0;  // loop task: the value last written to fla
 static bool s_lockAnnounced = false;
 static const bool PASSKEY_IS_RANDOM = CONTROL_PASSKEY < 0;
 
+#if ENABLE_BLE_CONTROL
+static const uint32_t ADV_RESTART_MS = 3000;  // not advertising this long with no phone: start again
+#endif
+
 static bool pairingOpen() { return s_pairingUntil && (int32_t)(s_pairingUntil - millis()) > 0; }
 
 // A phone is connected (the bridge then never reboots itself for recovery).
@@ -315,6 +319,17 @@ void controlPoll(uint32_t now) {
                   "or 'pairing' is typed on the USB console");
     }
   }
+  // Keep advertising while no phone is connected. The stack stops when a phone
+  // starts to connect; if that link breaks before it is fully up it reports
+  // neither a connection nor a disconnection, so nothing starts it again and
+  // the phone could not find the bridge until a reboot.
+  static uint32_t lastAdvOk = 0;
+  if (s_phoneHandle != BLE_HS_CONN_HANDLE_NONE || NimBLEDevice::getAdvertising()->isAdvertising()) {
+    lastAdvOk = now;
+  } else if (now - lastAdvOk > ADV_RESTART_MS) {
+    lastAdvOk = now;  // if it fails, try again after the same time
+    if (NimBLEDevice::startAdvertising()) out(TO_SERIAL, "Bluetooth advertising had stopped; started again");
+  }
   // Catch a phone disconnect whose event was lost (see phoneStillConnected).
   static uint32_t lastPeerCheck = 0;
   if (s_phoneHandle != BLE_HS_CONN_HANDLE_NONE && now - lastPeerCheck > 5000) {
@@ -558,9 +573,10 @@ void handleCommand(char *line, uint8_t replyTo) {
     if (strcmp(rs.addr, addr) != 0) {
       forgetBond(rs.addr);  // the old radio's pairing is no longer needed
       rs.pin = NO_PIN;      // a PIN belongs to one radio
+      setPinTyped(g_settings, r, false);
     }
     strlcpy(rs.addr, addr, sizeof(rs.addr));
-    if (argc > 3) rs.pin = pin;
+    if (argc > 3) { rs.pin = pin; setPinTyped(g_settings, r, false); }
     saveSettings();
     radiosRestart(r);
     out(replyTo, "ok radio");
@@ -568,9 +584,13 @@ void handleCommand(char *line, uint8_t replyTo) {
     if (argc < 3 || !parseRadio(argv[1], r)) { out(replyTo, "err pin usage: pin <mt|mc> <123456|none>"); return; }
     if (!strcmp(argv[2], "none")) {
       g_settings.radio[r].pin = NO_PIN;
+      setPinTyped(g_settings, r, false);
     } else if (parsePin(argv[2], pin)) {
-      g_settings.radio[r].pin = pin;
-      radiosProvidePin(r, pin);  // answers a waiting pairing request, if any
+      // An answer to the radio's request is used once, not stored (see pinTyped()).
+      if (!radiosProvidePin(r, pin)) {
+        g_settings.radio[r].pin = pin;
+        setPinTyped(g_settings, r, false);
+      }
     } else {
       out(replyTo, "err pin must be 6 digits");
       return;

@@ -30,6 +30,11 @@ class RemoteBridgeLink extends RadioLink {
   @override
   String get serviceUuid => RemoteUuids.service;
 
+  /// Someone is usually watching this link (setup), e.g. after restarting the
+  /// bridge: don't make them wait a minute for the next try.
+  @override
+  int get maxRetrySeconds => 15;
+
   Future<void> _writes = Future.value();
 
   @override

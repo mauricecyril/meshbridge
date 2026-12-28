@@ -367,7 +367,9 @@ channel pair exists; afterwards it stays available as *Open* (e.g. to swap a rad
 
 When a radio uses **PIN on screen** (Meshtastic *Random PIN*, or a MeshCore companion with a
 display), the app pops up *"… radio PIN needed"* the moment the radio asks: type the PIN shown
-on the radio within about 30 seconds.
+on the radio within about 30 seconds. Keep the app open and the radio in view: the prompt can't
+appear while you are in another app. Every try shows a new PIN; the prompt closes when the radio
+stops waiting and a new one opens on the next try.
 
 If something goes wrong, the app says what happened in plain words and what usually fixes it,
 with **Try again**, **Change PIN** and **Choose another radio** buttons (see the
@@ -451,7 +453,7 @@ Replies are `ok <command>` or `err <command> <reason>`, plus data lines.
 | `scan [seconds]` | bridge scans for Meshtastic / MeshCore radios (1–30 s, default 10); prints `found <address> <mt\|mc> <rssi> <name>` then `scan done` |
 | `radio <mt\|mc> <address> [pin]` | choose a radio (and its 6-digit PIN). Changing the address forgets the old radio's pairing and PIN |
 | `radio <mt\|mc> none` | forget the radio |
-| `pin <mt\|mc> <123456>` | store a radio's PIN; also answers a pending `pin-needed` request |
+| `pin <mt\|mc> <123456>` | store a radio's fixed PIN. While the radio is asking (`pin-needed`), it answers that request instead and is **not** stored, because a PIN shown on screen is different every time |
 | `pin <mt\|mc> none` | forget a stored PIN |
 | `pair <mt\|mc>` | pair with the chosen radio now: forgets the bridge's old pairing with it and starts from scratch (needs `radio` first). Progress comes as `radio` lines, problems as `fail` lines |
 | `test` | send `meshbridge: test message from the bridge` into both meshes on the first channel pair; replies `ok test mt=<sent\|not_ready> mtch=<n> mc=<sent\|not_ready> mcch=<n>` |
@@ -545,7 +547,7 @@ retries. The app turns the code into a plain-language card; the text is for the 
 | `not_found` | the radio didn't show up in a scan | switch it on, Bluetooth on (Meshtastic: Wi-Fi off), disconnect it from phones, move closer |
 | `connect_failed`, `timeout` | found, but the connection didn't come up in time | disconnect other phones; restart the radio |
 | `wrong_pin`, `pair_failed` | the radio refused pairing | check the PIN, or use *PIN on screen*; if the radio was reset, `pair <mt\|mc>` to pair from scratch |
-| `pin_timeout` | a PIN was asked for but not entered within ~30 s | type it faster (the app prompts), or store a fixed PIN |
+| `pin_timeout` | a PIN was asked for but not entered within ~30 s | keep the app open and type it when prompted, or set the radio to *Fixed PIN* and store that |
 | `wrong_firmware` | the device doesn't speak the expected protocol | MeshCore: flash *Companion – BLE*; check you chose the right radio |
 | `not_secure` | a PIN is stored, but the device at the radio's address paired without it | if the radio is set to *No PIN*, pair it again choosing *No PIN* (or `pin mt none`); otherwise something may be pretending to be your radio |
 | `link_lost`, `silent` | the connection dropped or the radio stopped answering | usually recovers by itself; check power and distance |
@@ -739,6 +741,7 @@ Not tested on real radios yet: the timings above are what the firmware is writte
 | Pairing worked before, now always fails | The radio was reset and forgot the bond. Tap **Pair again** in the app (or type `pair mt`): this deletes the bridge's old keys and pairs from scratch. On the radio side, forget the bridge in its Bluetooth settings if it has that option. |
 | `fail mc wrong_firmware …` | MeshCore radio has USB-serial or repeater firmware: flash **Companion – BLE**. Or the address belongs to another device. |
 | Phone never asks for a passkey / pairing fails | Pairing window closed: hold BOOT 1 s (or type `pairing` on the console) and retry within 2 minutes. On the phone, forget **MeshBridge-xxxx** in system Bluetooth settings first if it paired before a `factory-reset`. |
+| App: *no answer over Bluetooth … (Android error 147)* | The phone could not open a connection: the bridge is off, out of range, or still starting after a reboot. The app keeps trying, at most about 15 s apart. If it goes on for more than a minute with the bridge powered and nearby, look at the USB console. |
 | Phone pairs but the app says "Not paired" | Typed passkey wrong 3 times: reopen the window. |
 | Test message: *Not sent … radio not connected* | That radio isn't connected yet; go back a step in the guided setup and pair it. |
 | App: "different versions" warning | Update the firmware and the app from the same commit. |
@@ -764,6 +767,7 @@ esp32/meshbridge_ble/
 ├── settings.h           pure C++: Settings struct, defaults, validation, command input checks
 └── protobuf_lite.h      copy of esp32/meshbridge_esp32/protobuf_lite.h (CI checks they match)
 esp32/tests/test_ble_bridge_logic.cpp   host tests for bridge_logic.h, settings.h, chacha_rng.h
+esp32/tests/test_ble_links.cpp          host test of radios.cpp and control.cpp on a fake Bluetooth stack
 tools/build-nrf52840.sh                 builds the nRF52840 UF2 files (see nrf52840.md)
 ```
 

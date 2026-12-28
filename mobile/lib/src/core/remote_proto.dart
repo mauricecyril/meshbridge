@@ -761,8 +761,8 @@ class FailureHelp {
       ),
       'pin_timeout' => FailureHelp(
         'No PIN was entered in time',
-        'The radio waits about 30 seconds for its PIN. Tap Try again and type the PIN as soon as the '
-            'prompt appears.',
+        'The radio waits about 30 seconds for its PIN. Keep this app open on the screen, tap Try again, and '
+            'type the PIN the radio shows as soon as the prompt appears. Each try shows a new PIN.',
         aboutPin: true,
       ),
       'wrong_firmware' => FailureHelp(

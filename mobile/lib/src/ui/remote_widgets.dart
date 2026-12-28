@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/bridge_core.dart';
 import '../core/remote_proto.dart';
+import '../service/remote_controller.dart';
 
 /// Where a radio is in the bridge's connect-and-pair sequence, as a short
 /// checklist a first-time user can follow.
@@ -141,13 +142,16 @@ class FailureCard extends StatelessWidget {
 class PinDialog extends StatefulWidget {
   final RemoteRadioId radio;
   final bool optional;
-  final bool prompt; // the radio is waiting for it right now
+
+  /// Set when the radio is waiting for its PIN right now: the dialog closes by
+  /// itself when the radio stops waiting (its next try shows a new PIN).
+  final RemoteController? promptFrom;
   final BridgeMode mode;
   const PinDialog({
     super.key,
     required this.radio,
     this.optional = false,
-    this.prompt = false,
+    this.promptFrom,
     this.mode = BridgeMode.meshcoreMeshtastic,
   });
 
@@ -160,7 +164,22 @@ class _PinDialogState extends State<PinDialog> {
   bool _show = false;
 
   @override
+  void initState() {
+    super.initState();
+    widget.promptFrom?.addListener(_closeIfOver);
+  }
+
+  void _closeIfOver() {
+    if (!mounted || widget.promptFrom!.isAwaitingPin(widget.radio)) return;
+    widget.promptFrom!.removeListener(_closeIfOver);
+    // This dialog itself, even if something else was opened on top of it.
+    final route = ModalRoute.of(context);
+    if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
+  }
+
+  @override
   void dispose() {
+    widget.promptFrom?.removeListener(_closeIfOver);
     _text.dispose();
     super.dispose();
   }
@@ -176,7 +195,7 @@ class _PinDialogState extends State<PinDialog> {
     final valid = isValidPin(_text.text) || (widget.optional && _text.text.isEmpty);
     return AlertDialog(
       title: Text(
-        widget.prompt
+        widget.promptFrom != null
             ? '${widget.radio.labelIn(widget.mode)} radio PIN needed'
             : '${widget.radio.labelIn(widget.mode)} pairing PIN',
       ),
@@ -184,7 +203,7 @@ class _PinDialogState extends State<PinDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (widget.prompt)
+          if (widget.promptFrom != null)
             const Padding(
               padding: EdgeInsets.only(bottom: 8),
               child: Text('The bridge is pairing with the radio now. Type the PIN within 30 seconds.'),

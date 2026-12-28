@@ -30,6 +30,9 @@ abstract class RadioLink {
   /// The service UUID this radio must expose.
   String get serviceUuid;
 
+  /// Longest pause between two connection attempts (plus a little jitter).
+  int get maxRetrySeconds => 60;
+
   /// Runs the protocol handshake on a freshly connected device. Throw to
   /// abort the attempt (it will be retried). Use [isCurrent] after every
   /// await, and register subscriptions with [addSubscription] so they are
@@ -129,7 +132,7 @@ abstract class RadioLink {
     final retryGen = ++_gen; // invalidate everything belonging to [gen]
     log('$label: $reason');
     unawaited(_teardown());
-    final seconds = min(60, 2 << min(_failures, 5)) + _jitter.nextInt(3);
+    final seconds = min(maxRetrySeconds, 2 << min(_failures, 5)) + _jitter.nextInt(3);
     _failures++;
     retryInSeconds = seconds;
     _setState(LinkState.retrying);
@@ -158,6 +161,12 @@ abstract class RadioLink {
 
   static String _short(Object e) {
     final s = e.toString();
+    // Android's GATT status 147 (connection timeout) and 133 (generic error):
+    // the device did not answer. Say that instead of a bare number.
+    final code = RegExp(r'Error (147|133)\b').firstMatch(s)?.group(1);
+    if (code != null) {
+      return 'no answer over Bluetooth. Is it powered on and nearby? It can also still be starting. (Android error $code)';
+    }
     return s.length > 160 ? '${s.substring(0, 160)}…' : s;
   }
 }

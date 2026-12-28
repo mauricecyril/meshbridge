@@ -62,10 +62,10 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
     c.clearPinRequest();
     showDialog<String>(
           context: context,
-          builder: (_) => PinDialog(radio: r, prompt: true, mode: c.mode),
+          builder: (_) => PinDialog(radio: r, promptFrom: c, mode: c.mode),
         )
         .then((pin) async {
-          if (pin != null) await c.setPin(r, pin);
+          if (pin != null) await c.answerPin(r, pin);
         })
         .whenComplete(() => _pinDialogOpen = false);
   }
@@ -691,7 +691,6 @@ class _RadioStepState extends State<_RadioStep> {
       r,
       f.address,
       pin: _mode == _PinMode.fixed ? _pin.text : null,
-      noPin: _mode == _PinMode.none,
     );
   }
 
@@ -758,9 +757,9 @@ class _RadioStepState extends State<_RadioStep> {
             onPressed: () async {
               final pin = await showDialog<String>(
                 context: context,
-                builder: (_) => PinDialog(radio: r, prompt: true, mode: mode),
+                builder: (_) => PinDialog(radio: r, promptFrom: c, mode: mode),
               );
-              if (pin != null) await c.setPin(r, pin);
+              if (pin != null) await c.answerPin(r, pin);
             },
           ),
         if (failure != null && s.state != RemoteRadioState.ready)
@@ -882,7 +881,8 @@ class _RadioStepState extends State<_RadioStep> {
         ),
         _PinMode.onScreen => const Text(
           'When the bridge starts pairing, the radio shows a 6-digit PIN on its screen '
-          'and this app asks you to type it. You have about 30 seconds.',
+          'and this app asks you to type it. You have about 30 seconds, so keep this app open and the radio '
+          'in view: the prompt can\'t appear while you are in another app.',
         ),
         _PinMode.none => const Text(
           'Only if the radio is set to pair without a PIN (Meshtastic "No PIN").',
