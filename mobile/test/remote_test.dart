@@ -283,6 +283,47 @@ void main() {
       });
     });
 
+    test('choosing "PIN on screen" removes a PIN stored earlier, so the bridge asks', () {
+      fakeAsync((fa) {
+        start(fa);
+        c.pairRadio(RemoteRadioId.meshcore, 'aa:bb:cc:dd:ee:02', pin: '123456');
+        fa.flushMicrotasks();
+        c.pairRadio(RemoteRadioId.meshcore, 'aa:bb:cc:dd:ee:02');
+        fa.flushMicrotasks();
+        expect(esp.commands.sublist(esp.commands.length - 3), [
+          'radio mc aa:bb:cc:dd:ee:02',
+          'pin mc none',
+          'pair mc',
+        ]);
+        stop(fa);
+      });
+    });
+
+    test('a PIN typed after the radio stopped waiting is not sent', () {
+      fakeAsync((fa) {
+        start(fa);
+        // What Android delivers in one go when the app comes back to the front.
+        esp.say('pin-needed mc');
+        esp.say('fail mc pin_timeout no PIN entered in time');
+        fa.flushMicrotasks();
+        expect(c.pinRequest, isNull);
+        expect(c.isAwaitingPin(RemoteRadioId.meshcore), isFalse);
+        final before = esp.commands.length;
+        c.answerPin(RemoteRadioId.meshcore, '987654');
+        fa.flushMicrotasks();
+        expect(esp.commands.length, before);
+        expect(c.lastError, contains('Too late'));
+
+        // The next try asks again, and that answer goes through.
+        esp.say('pin-needed mc');
+        fa.flushMicrotasks();
+        c.answerPin(RemoteRadioId.meshcore, '111222');
+        fa.flushMicrotasks();
+        expect(esp.commands.last, 'pin mc 111222');
+        stop(fa);
+      });
+    });
+
     test('Pair now before choosing a radio reports a plain error', () {
       fakeAsync((fa) {
         start(fa);
@@ -443,6 +484,15 @@ void main() {
     await tester.pump();
     expect(find.text('Meshtastic radio'), findsOneWidget);
     expect(find.textContaining('MeshCore 0'), findsOneWidget);
+    esp.say('pin-needed mc');
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('MeshCore radio PIN needed'), findsOneWidget);
+    // The radio gives up: the prompt closes; its next try opens a new one.
+    esp.say('fail mc pin_timeout no PIN entered in time');
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('MeshCore radio PIN needed'), findsNothing);
     esp.say('pin-needed mc');
     await tester.pump();
     await tester.pump();

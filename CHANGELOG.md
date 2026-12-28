@@ -4,6 +4,22 @@ All notable changes. The project is pre-1.0: settings and behaviour may still ch
 
 ## Unreleased
 
+### Fixed
+- **Bridge board: pairing with a PIN shown on the radio's screen.**
+  - The typed PIN was stored and used again on the next try, but the radio shows a new one each
+    time, so every later try failed. It is now used once and asked for again when needed. (A
+    fixed PIN typed at that prompt is not stored either; set it ahead with the radio or `pin`.)
+  - Choosing *PIN on screen* after trying a fixed PIN kept using the fixed one. The app now
+    removes it.
+  - *Try again*, *Pair now* or `pair` while the bridge was connecting or pairing could leave
+    both radios waiting until a reboot.
+  - App: the PIN prompt closes when the radio stops waiting, and a late PIN is not sent. A radio
+    that hangs up while waiting is reported as "no PIN in time", not as a wrong PIN.
+- **Bridge board: reaching the bridge from the phone.** If a phone's connection broke while it was
+  being set up, the bridge could stop advertising until a reboot; it now starts again within
+  seconds. While connecting to a radio it leaves airtime for the phone. The app retries the bridge
+  at most about 15 s apart (was 60 s) and explains Android errors 133 and 147.
+
 ### Added
 - **Every relay setting is user-configurable, with limits, recommended values and warnings**
   ([README, section 8](README.md#8-all-settings)). The **per-sender limit** (messages a minute

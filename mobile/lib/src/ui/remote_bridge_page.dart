@@ -61,9 +61,10 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
   Future<void> _askPin(RemoteRadioId r, {bool prompt = false}) async {
     final pin = await showDialog<String>(
       context: context,
-      builder: (_) => PinDialog(radio: r, prompt: prompt, mode: c.mode),
+      builder: (_) => PinDialog(radio: r, promptFrom: prompt ? c : null, mode: c.mode),
     );
-    if (pin != null) await c.setPin(r, pin);
+    if (pin == null) return;
+    await (prompt ? c.answerPin(r, pin) : c.setPin(r, pin));
   }
 
   Future<void> _chooseBridge() async {

@@ -69,6 +69,10 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -I esp32/meshbridge_ble \
               esp32/tests/test_ble_bridge_logic.cpp -o /tmp/bletest && /tmp/bletest
+      - name: Host test of the BLE bridge's radio links and phone service (fake Bluetooth, sanitizers on)
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -I esp32/tests/shim_ble \
+              -I esp32/meshbridge_ble esp32/tests/test_ble_links.cpp -o /tmp/linktest && /tmp/linktest
       - name: Both sketches use the same protobuf_lite.h and bridge_logic.h
         run: |
           cmp esp32/meshbridge_esp32/protobuf_lite.h esp32/meshbridge_ble/protobuf_lite.h

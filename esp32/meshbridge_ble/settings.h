@@ -212,12 +212,23 @@ struct Settings {
   uint8_t mode;              // BridgeMode
   uint8_t passthrough;       // Passthrough
   uint8_t tunCount;          // how many of tun[] the firmware that saved them knew (TUN_COUNT)
-  uint8_t reserved;          // zero
+  uint8_t pinTyped;          // bit per RadioId: see pinTyped() (was reserved: older firmware saved 0)
   uint16_t tun[TUN_SLOTS];   // relay settings, indexed by TunableId
   char tags[TAG_COUNT][TAG_MAX_BYTES + 1];  // indexed by TagId
   uint8_t reserved2[4];      // zero
 };
 static const uint16_t SETTINGS_VERSION = 3;
+
+// True if this radio was paired with a PIN typed when it asked for one. That
+// PIN is not kept: a radio that shows its PIN on screen makes a new one for
+// every pairing, so a kept one would be wrong next time. Only the fact that it
+// has a PIN is, so that a device pairing without one is still refused.
+static inline bool pinTyped(const Settings &s, RadioId r) { return (s.pinTyped >> r) & 1; }
+static inline void setPinTyped(Settings &s, RadioId r, bool on) {
+  s.pinTyped = (uint8_t)(on ? s.pinTyped | (1u << r) : s.pinTyped & ~(1u << r));
+}
+// True if the link to this radio must be authenticated with a PIN.
+static inline bool pinRequired(const Settings &s, RadioId r) { return s.radio[r].pin != NO_PIN || pinTyped(s, r); }
 
 
 // ---------------------------------------------------------------------------

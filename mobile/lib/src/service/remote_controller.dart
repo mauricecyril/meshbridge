@@ -68,6 +68,12 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
   /// Set when the bridge asks for a radio's PIN; the screen shows a prompt.
   RemoteRadioId? pinRequest;
 
+  final Set<RemoteRadioId> _awaitingPin = {};
+
+  /// True while [r] waits for its PIN. A radio that shows its PIN makes a new
+  /// one for every try, so a PIN typed after this ends is useless.
+  bool isAwaitingPin(RemoteRadioId r) => connected && _awaitingPin.contains(r);
+
   /// The last error the bridge reported, for a snackbar.
   String? lastError;
 
@@ -191,6 +197,7 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
     found.clear();
     scanning = false;
     pinRequest = null;
+    _awaitingPin.clear();
     lastFailure.clear();
     testResult = null;
     otaStatus = null;
@@ -233,20 +240,19 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
   /// scratch. Progress arrives as radio state changes, a PIN request
   /// ([pinRequest]) or a failure ([lastFailure]).
   ///
-  /// [noPin]: the radio pairs without a PIN, so any PIN stored for it is
-  /// removed (the bridge refuses a PIN-less pairing while it holds one).
+  /// Without a [pin] (the radio shows one on its screen, or has none), any PIN
+  /// stored for it is removed: the bridge would use that one instead of asking.
   Future<bool> pairRadio(
     RemoteRadioId r,
     String address, {
     String? pin,
-    bool noPin = false,
   }) async {
     lastFailure.remove(r);
     notifyListeners();
     if (!await _send(RemoteCommand.setRadio(r, address, pin: pin))) {
       return false;
     }
-    if (noPin && !await _send(RemoteCommand.clearPin(r))) return false;
+    if (pin == null && !await _send(RemoteCommand.clearPin(r))) return false;
     return _send(RemoteCommand.pair(r));
   }
 
@@ -266,7 +272,18 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
 
   Future<bool> setPin(RemoteRadioId r, String pin) async {
     if (pinRequest == r) pinRequest = null;
+    _awaitingPin.remove(r);
     return _send(RemoteCommand.setPin(r, pin));
+  }
+
+  /// Answers a PIN request, unless the radio stopped waiting in the meantime.
+  Future<bool> answerPin(RemoteRadioId r, String pin) async {
+    if (!isAwaitingPin(r)) {
+      lastError = 'Too late: the radio stopped waiting for its PIN. It shows a new one on the next try.';
+      notifyListeners();
+      return false;
+    }
+    return setPin(r, pin);
   }
 
   Future<bool> clearPin(RemoteRadioId r) => _send(RemoteCommand.clearPin(r));
@@ -375,7 +392,13 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
         if (status.state == RemoteRadioState.ready || status.address == null) {
           lastFailure.remove(status.radio);
         }
-        if (status.waitingForPin) pinRequest = status.radio;
+        if (status.waitingForPin) {
+          pinRequest = status.radio;
+          _awaitingPin.add(status.radio);
+        } else if (status.state != RemoteRadioState.pairing) {
+          _awaitingPin.remove(status.radio);
+          if (pinRequest == status.radio) pinRequest = null;
+        }
       case RemoteChan(:final pair):
         if (_incomingPairs.length < 64) _incomingPairs.add(pair);
       case RemoteChanEnd():
@@ -415,6 +438,7 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
         scanning = false;
       case RemotePinNeeded(:final radio):
         pinRequest = radio;
+        _awaitingPin.add(radio);
         _log('${radioLabel(radio)} radio asks for its pairing PIN');
       case RemoteOk(:final command, :final details):
         if (command == 'ota' && updating) return;
@@ -429,6 +453,7 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
       case RemoteFailure(:final radio):
         lastFailure[radio] = line;
         if (pinRequest == radio) pinRequest = null; // the attempt is over
+        _awaitingPin.remove(radio);
         _log('${radioLabel(radio)}: ${FailureHelp.forCode(line.code, radio, mode).title}');
       case RemoteError(:final command, :final message):
         lastError = message;

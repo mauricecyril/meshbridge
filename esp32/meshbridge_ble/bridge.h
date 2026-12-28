@@ -104,7 +104,7 @@ void radiosBegin();
 void radiosPoll(uint32_t now);
 void radiosHandle(const Event &e);
 void radiosRestart(int which);           // -1 = both; after settings change
-void radiosProvidePin(RadioId r, uint32_t pin);
+bool radiosProvidePin(RadioId r, uint32_t pin);  // false if the radio is not asking for its PIN now
 bool radioReady(RadioId r);
 bool radioHasAddress(RadioId r);
 void radioStatusLine(RadioId r, uint8_t sinks);

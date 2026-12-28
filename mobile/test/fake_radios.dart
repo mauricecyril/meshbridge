@@ -364,6 +364,10 @@ class FakeEsp32Bridge extends FakeRadio {
         }
         say('ok pair');
         _pair(w[1]);
+      case 'pin' when w[2] == 'none':
+        if (w[1] == 'mt') mtPin = false;
+        if (w[1] == 'mc') mcPin = false;
+        say('ok pin');
       case 'pin':
         if (w[1] == 'mt') mtPin = true;
         if (w[1] == 'mc') mcPin = true;
