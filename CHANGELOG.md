@@ -21,6 +21,13 @@ All notable changes. The project is pre-1.0: settings and behaviour may still ch
   at most about 15 s apart (was 60 s) and explains Android errors 133 and 147.
 
 ### Added
+- **Bridge board: status screen and button menu** ([docs](docs/esp32-ble.md#screen-and-button)).
+  M5Stick, M5Stack Core, AtomS3 and Heltec V3 show the radios, message counts, channels, the phone
+  passkey and the settings. Press the button for the next screen, hold it for 1 second to choose or
+  to pair a phone.
+- **Bridge board: firmware for the original M5Stick.** A bridge running the plain *ESP32 DevKit*
+  build on an M5Stick must be flashed once over USB with the M5Stick build, which erases it, so set
+  up the radios again afterwards. From then on the phone app updates it.
 - **Every relay setting is user-configurable, with limits, recommended values and warnings**
   ([README, section 8](README.md#8-all-settings)). The **per-sender limit** (messages a minute
   relayed from one person, recommended 6, 0-60, 0 = off) can now be changed on every bridge:

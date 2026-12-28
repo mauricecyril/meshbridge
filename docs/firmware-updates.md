@@ -78,6 +78,7 @@ listed but has the same chip, the "most plain … boards" entry for that chip us
 | ESP32-S3 DevKit and most plain ESP32-S3 boards | ESP32-S3 DevKit | Hold BOOT, press and release RESET, release BOOT |
 | Seeed XIAO ESP32S3 | Seeed XIAO ESP32S3 | Hold B (BOOT) while you plug in the cable |
 | Heltec WiFi LoRa 32 V3 | Heltec WiFi LoRa 32 V3 | Hold PRG, press and release RST, release PRG |
+| M5Stack M5Stick (the original, black and white screen; not the M5StickC models) | M5Stack M5Stick | Unplug and plug in again; try another cable |
 | M5Stack Atom Lite / Atom Matrix | M5Stack Atom | Unplug and plug in again; try another cable |
 | ESP32 DevKit and most plain ESP32 boards | ESP32 DevKit | Hold BOOT, press and release EN, release BOOT |
 | M5Stack Core (Basic / Gray) | M5Stack Core | Unplug and plug in again |

@@ -127,7 +127,8 @@ stop loops; the same sender saying the same thing is relayed once per 10 minutes
 
 ### Which ESP32 board for the bridge
 
-The bridge only talks Bluetooth LE: it needs no LoRa radio, screen or wiring. It holds three
+The bridge only talks Bluetooth LE: it needs no LoRa radio, screen or wiring. If the board has a
+screen, it shows [status and settings](#screen-and-button). It holds three
 Bluetooth connections at once (two radios as a *central*, one phone as a *peripheral*), which
 every Bluetooth-LE ESP32 can do with the NimBLE stack. The firmware is compiled in CI for the
 boards marked ✅; the others use the same chips and should work with the matching board setting.
@@ -138,11 +139,12 @@ For board prices see [hardware.md](hardware.md#esp32-bridge-board-setups-d-and-f
 | **M5Stack AtomS3 Lite** / AtomS3 / AtomS3R ✅ | ESP32-S3 | *M5AtomS3* (`m5stack_atoms3`) | top / screen button | **recommended**: tiny, cased, USB-C, about the price of a dev board |
 | **ESP32-S3-DevKitC-1** (or any S3 dev board, Seeed XIAO ESP32S3) ✅ | ESP32-S3 | *ESP32S3 Dev Module* (`esp32s3`) | BOOT | use the port marked *UART* for the console, or set *USB CDC On Boot: Enabled* for the *USB* port |
 | M5Stack CoreS3 ✅ | ESP32-S3 | *M5CoreS3* (`m5stack_cores3`) | none (touch); use the app or `pairing` | big and pricier; the screen is not used yet |
+| **M5Stack M5Stick** (the original, black and white screen; not the M5StickC models) ✅ | ESP32 | *ESP32 Dev Module* (`esp32`), and remove the `//` in front of `#define ARDUINO_M5STICK` in `config.h` | front button | has a screen: status, passkey and settings without a phone or console |
 | M5Stack Atom Lite / Matrix ✅ | ESP32 | *M5Atom* (`m5stack_atom`) | top button | older chip, works; less spare memory |
-| M5Stack Core / Basic / Gray ✅ | ESP32 | *M5Core* (`m5stack_core`) | button A | screen not used yet |
+| M5Stack Core / Basic / Gray ✅ | ESP32 | *M5Core* (`m5stack_core`) | button A | has a screen; buttons B and C are not used |
 | ESP32 DevKitC / WROOM-32 boards ✅ | ESP32 | *ESP32 Dev Module* (`esp32`) | BOOT | the cheapest option |
 | ESP32-C3 / C6 boards (M5Stamp C3, M5Stack NanoC6, C3 SuperMini) ✅ | ESP32-C3 / C6 | *ESP32C3 Dev Module* / *ESP32C6 Dev Module* (`m5stack_stamp_c3`, `m5stack_nanoc6`) | BOOT (GPIO 9) / the button | single core; fine for this job |
-| A spare LoRa board (Heltec V3, …) | ESP32-S3 | its own setting, e.g. `heltec_wifi_lora_32_V3` | BOOT / PRG | works, but its LoRa radio sits unused |
+| A spare LoRa board (Heltec V3, …) | ESP32-S3 | its own setting, e.g. `heltec_wifi_lora_32_V3` | BOOT / PRG | works, and the V3's screen is used, but its LoRa radio sits unused |
 | ESP32-S2 | – | – | – | ❌ **no Bluetooth**, cannot work |
 
 The pairing button is chosen automatically from the board setting (see `PAIR_BUTTON_PIN` in
@@ -199,7 +201,8 @@ can change it. Note the channel slot numbers too (0 = Public).
 1. *File → Preferences → Additional boards manager URLs*: the Espressif URL from the
    [arduino-esp32 docs](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html).
 2. *Tools → Board → Boards Manager*: install **esp32 by Espressif Systems** (3.x).
-3. *Tools → Manage Libraries*: install **NimBLE-Arduino** by h2zero (2.x).
+3. *Tools → Manage Libraries*: install **NimBLE-Arduino** by h2zero (2.x) and, for a board with a
+   screen, **LovyanGFX** by lovyan03 (1.3.x).
 4. Open `esp32/meshbridge_ble/meshbridge_ble.ino`. The other files (`config.h`, `bridge.cpp`,
    `radios.cpp`, `control.cpp`, …) open as tabs.
 5. *(Option 1 only)* edit `config.h`, see section 5.
@@ -212,7 +215,7 @@ can change it. Note the channel slot numbers too (0 = Public).
 ```bash
 arduino-cli core update-index
 arduino-cli core install esp32:esp32
-arduino-cli lib install "NimBLE-Arduino@2.6.0"
+arduino-cli lib install "NimBLE-Arduino@2.6.0" "LovyanGFX@1.3.2"
 # FQBN from the board table, e.g. esp32:esp32:m5stack_atoms3 or esp32:esp32:esp32s3
 arduino-cli compile --fqbn esp32:esp32:m5stack_atoms3 esp32/meshbridge_ble
 arduino-cli upload  --fqbn esp32:esp32:m5stack_atoms3 -p /dev/ttyACM0 esp32/meshbridge_ble
@@ -438,6 +441,33 @@ stats tomt=0 tomc=0 dropped=0 heap=201344 up=95 pairing=1 boot=power_on
 (`>` marks what you type; the bridge does not echo it.) Settings are saved immediately and
 survive reboots.
 
+### Screen and button
+
+Boards with a screen (M5Stick, M5Stack Core, AtomS3, Heltec V3) show what the bridge is doing.
+One button does everything:
+
+| Button | On the status screens | In the settings |
+|---|---|---|
+| **short press** | next screen | next line, or next value |
+| **hold 1 second** | let a new phone pair, and show the passkey | choose, or save |
+
+![The bridge's screens](img/bridge-screens-oled.png)
+
+*Drawn by the firmware's own code on a computer; not a photo.*
+
+- **Status → Messages → Channels → Phone app → About → Settings**, then round again. A radio that
+  isn't connected shows why: *not found*, *wrong PIN*, *no PIN*... Message text is never shown.
+- **Settings** (hold the button there): *Pair a phone*, *Relay settings* (the ones in
+  [section 8](#relay-settings), in fixed steps; the app or `set` takes any value), *Screen* (turn
+  off after 5 min, 15 min, never, 30 s or 1 min; brightness; upside down), *Reconnect radios*,
+  *Send test message* and *Restart bridge*. The last two ask first. Left alone for 30 seconds, it
+  goes back to the status and drops an unsaved change.
+- The screen **turns off after 5 minutes** (OLED screens wear where they are always lit). A press
+  turns it on again. It also comes on when a radio asks for its PIN or a phone starts pairing.
+- When a radio shows a **PIN on its screen**, the bridge's screen says so, but the PIN is still
+  typed in the app or on the USB console.
+- Radios and channel pairs are chosen in the app or on the console, not with the button.
+
 ---
 
 ## 8. Command reference
@@ -609,7 +639,10 @@ stateDiagram-v2
 - **Phone link is authenticated and encrypted.** Both control characteristics require an
   encrypted, MITM-authenticated link (LE Secure Connections, passkey entry). Numeric-comparison
   ("just tap OK") pairing is refused.
-- **Passkey never leaves the board over the air.** It is printed only on the USB console. If you
+- **Passkey never leaves the board over the air.** It is printed on the USB console and,
+  while the pairing window is open, shown on the bridge's own screen if it has one. Anyone who can
+  press the button can then read it, just as anyone with a USB cable can; set `SCREEN_SHOW_PASSKEY`
+  to 0 in `config.h` if strangers can reach the board. If you
   set your own (`CONTROL_PASSKEY` or `passkey 482913`), easy ones (one digit repeated, or runs
   such as `123456` / `654321`) are refused. The random passkey is picked once Bluetooth runs,
   when the ESP32's hardware random generator is truly random.
@@ -763,10 +796,15 @@ esp32/meshbridge_ble/
 ├── chacha_rng.h         pure C++: random number generator for nRF52840 (host-tested)
 ├── radios.cpp           RadioLink state machine; MeshtasticLink, MeshCoreLink; shared scanner
 ├── control.cpp          BLE control service, pairing window, serial console, commands
+├── screen.cpp           the button, and the screen on boards that have one (LovyanGFX)
+├── screen_logic.h       pure C++: screens, menus, what a press does (host-tested)
+├── screen_draw.h        draws a page at any screen size
 ├── bridge_logic.h       pure C++: text hygiene, dedupe, outbox, channel pairs, message codecs
 ├── settings.h           pure C++: Settings struct, defaults, validation, command input checks
 └── protobuf_lite.h      copy of esp32/meshbridge_esp32/protobuf_lite.h (CI checks they match)
 esp32/tests/test_ble_bridge_logic.cpp   host tests for bridge_logic.h, settings.h, chacha_rng.h
+esp32/tests/test_screen_logic.cpp       host tests for screen_logic.h
+tools/screen-preview/                   draws every screen on a computer (the picture above)
 esp32/tests/test_ble_links.cpp          host test of radios.cpp and control.cpp on a fake Bluetooth stack
 tools/build-nrf52840.sh                 builds the nRF52840 UF2 files (see nrf52840.md)
 ```
@@ -784,7 +822,7 @@ g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -I esp32/meshb
     esp32/tests/test_ble_bridge_logic.cpp -o /tmp/bletest && /tmp/bletest
 
 # firmware
-arduino-cli lib install "NimBLE-Arduino@2.6.0"
+arduino-cli lib install "NimBLE-Arduino@2.6.0" "LovyanGFX@1.3.2"
 for b in esp32s3 m5stack_atoms3 esp32 esp32c3 heltec_wifi_lora_32_V3; do
   arduino-cli compile --warnings all --fqbn esp32:esp32:$b esp32/meshbridge_ble
 done
@@ -802,6 +840,8 @@ for incompatible changes.
 **Library versions:** built and tested in CI with arduino-esp32 3.3.x and NimBLE-Arduino 2.6.0.
 NimBLE-Arduino 2.x changed many callback signatures from 1.x; 1.x will not compile.
 
-**Ideas:** show the radio states on the screen of an M5Stack AtomS3 / Core (needs the M5Unified
-library); split long messages into parts like the Pi version; more than one phone bond (needs
+**Another screen:** set `SCREEN_TYPE` and its pins in `config.h` (an I2C SSD1306 needs nothing
+else), or add a `Screen` class to `screen.cpp`.
+
+**Ideas:** split long messages into parts like the Pi version; more than one phone bond (needs
 `CONFIG_BT_NIMBLE_MAX_BONDS` raised via build flags).

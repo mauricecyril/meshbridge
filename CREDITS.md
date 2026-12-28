@@ -13,6 +13,8 @@ time of writing (December 2026); check the project for the current terms.
 | [pyserial](https://github.com/pyserial/pyserial), [PyPubSub](https://github.com/schollii/pypubsub) | pulled in by the libraries above | BSD-3 / BSD-2 |
 | [espressif/arduino-esp32](https://github.com/espressif/arduino-esp32) | ESP32 variant build platform | LGPL-2.1 |
 | [h2zero/NimBLE-Arduino](https://github.com/h2zero/NimBLE-Arduino) | Bluetooth LE stack for the Bluetooth bridge (`esp32/meshbridge_ble`) on ESP32 and nRF52840, central and peripheral roles, bonding | Apache-2.0 |
+| [lovyan03/LovyanGFX](https://github.com/lovyan03/LovyanGFX) | drives the bridge board's screen | BSD-2-Clause (FreeBSD) |
+| [m5stack/StickWatch](https://github.com/m5stack/StickWatch), [olikraus/u8g2](https://github.com/olikraus/u8g2), [nopnop2002/esp-idf-m5stick](https://github.com/nopnop2002/esp-idf-m5stick) | the M5Stick's screen pins, start-up commands and orientation (reference only, no code copied) | see each project |
 | [h2zero/n-able-Arduino](https://github.com/h2zero/n-able-Arduino) | Arduino core that runs NimBLE (host and controller) on the nRF52840, so the same sketch builds there; its flash record store and TinyUSB serial | LGPL-2.1 |
 
 ## Phone app (`mobile/`)
