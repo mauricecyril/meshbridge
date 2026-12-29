@@ -252,6 +252,28 @@ static void testSleepAndAlerts() {
 
 // Random presses, states and values: nothing crashes (the
 // sanitizers watch), the cursor stays on a line, all text is terminated.
+// New firmware on trial: the screen says so until it is confirmed.
+static void testTrial() {
+  Bench b;
+  b.v.trialLeft = 599; b.step(BUTTON_NONE);
+  CHECK(b.title("New firmware") && b.shows("in 9 min"));
+  b.v.trialLeft = 40; b.step(BUTTON_NONE, 400000);
+  CHECK(b.ui.awake() && b.shows("less than 1 min"));        // stays on past the screen timeout
+  CHECK(b.hold().kind == ACT_KEEP_FIRMWARE);                 // not the pairing window
+  b.v.trialLeft = 0; b.step(BUTTON_NONE); CHECK(b.title("MeshBridge"));
+  CHECK(b.hold().kind == ACT_PAIR_PHONE);
+
+  Bench c;  // a press puts it away; a radio's PIN and a phone's passkey go first
+  c.v.trialLeft = 500; c.v.radio[RADIO_MT].pinWaiting = true; c.step(BUTTON_NONE);
+  CHECK(c.title("PIN needed"));
+  c.v.radio[RADIO_MT].pinWaiting = false; c.step(BUTTON_NONE); CHECK(c.title("New firmware"));
+  CHECK(c.press().kind == ACT_NONE && c.title("MeshBridge"));
+  CHECK(c.hold().kind == ACT_PAIR_PHONE);
+  Bench d;
+  d.v.trialLeft = 500; d.step(BUTTON_NONE);
+  d.v.phone.attempts = 1; d.step(BUTTON_NONE); CHECK(d.title("Phone app"));
+}
+
 static void testRandom(uint8_t mode) {  // the mode never changes without a restart
   srand(1);
   Bench b;
@@ -260,6 +282,7 @@ static void testRandom(uint8_t mode) {  // the mode never changes without a rest
   for (int i = 0; i < 150000; i++) {
     if (rand() % 50 == 0) {
       b.v.otaPercent = rand() % 10 ? -1 : rand() % 101;
+      b.v.trialLeft = rand() % 10 ? 0 : (uint32_t)(rand() % 601);
       b.v.uptime = (uint32_t)rand();
       b.v.dropped = b.v.sent[0] = 0xFFFFFFFFu;
       b.v.queued[rand() % 2] = (uint8_t)(rand() % 13);
@@ -289,6 +312,7 @@ int main() {
   testMenu();
   testSteps();
   testSleepAndAlerts();
+  testTrial();
   testRandom(MODE_MC_MT);
   testRandom(MODE_MT_MT);
   printf("screen: %d checks passed\n", s_checks);

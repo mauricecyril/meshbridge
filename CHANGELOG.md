@@ -25,6 +25,9 @@ All notable changes. The project is pre-1.0: settings and behaviour may still ch
   M5Stick, M5Stack Core, AtomS3 and Heltec V3 show the radios, message counts, channels, the phone
   passkey and the settings. Press the button for the next screen, hold it for 1 second to choose or
   to pair a phone.
+- **Bridge board: new firmware on trial is visible.** After an update the screen says **New firmware**
+  until the phone app has confirmed it, and holding the button keeps it too. If the bridge went back
+  to the previous firmware, the app's activity log says so.
 - **Bridge board: firmware for the original M5Stick.** A bridge running the plain *ESP32 DevKit*
   build on an M5Stick changes over once, from the phone app with **Choose a .bin file**
   ([how](docs/firmware-updates.md#6-updating-from-the-phone-app-no-cable)), and keeps its settings.

@@ -28,6 +28,10 @@ void otaOwnerPresent();
 // Firmware update being received: 0-100 %, or -1 if there is none.
 int otaPercent();
 
+// Seconds left to confirm the new firmware before it is undone, or 0 if the
+// running firmware is not on trial.
+uint32_t otaTrialSeconds();
+
 // "esp" (the bridge writes updates itself), "dfu" (bootloader update mode)
 // or "none" (this build cannot update over Bluetooth).
 const char *otaMode();

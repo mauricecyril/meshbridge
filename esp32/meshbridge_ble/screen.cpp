@@ -223,6 +223,7 @@ static void collect(BridgeView &v) {
   v.phone.passkey = NO_PIN;
 #endif
   v.otaPercent = otaPercent();
+  v.trialLeft = otaTrialSeconds();
   v.deviceName = g_deviceName;
   v.version = FW_VERSION;
   v.board = otaBoard();
@@ -261,6 +262,12 @@ static void act(const ScreenAction &a, uint32_t now) {
       snprintf(cmd, sizeof(cmd), "set %s %u", TUNABLES[a.id].key, (unsigned)a.value);
       handleCommand(cmd, TO_SERIAL);
       s_ui.toast("Saved", "", now);
+      break;
+    case ACT_KEEP_FIRMWARE:
+      snprintf(cmd, sizeof(cmd), "ota confirm");
+      handleCommand(cmd, TO_SERIAL);
+      if (otaTrialSeconds()) s_ui.toast("Could not keep it;", "try the phone app", now);
+      else s_ui.toast("New firmware kept", "", now);
       break;
     case ACT_SCREEN_OPTIONS:
       g_settings.screenOff = a.options.off;

@@ -80,6 +80,7 @@ struct BridgeView {
   uint32_t dropped;
   PhoneView phone;
   int otaPercent;           // firmware update being received: 0-100, else -1
+  uint32_t trialLeft;       // new firmware not confirmed yet: seconds until it is undone, else 0
   const char *deviceName, *version, *board, *bootReason;
   uint32_t freeHeap, uptime;  // bytes, seconds
 };
@@ -201,6 +202,7 @@ enum ScreenActionKind : uint8_t {
   ACT_TEST,            // test message into both meshes
   ACT_RESTART,
   ACT_SET_TUNABLE,     // id, value
+  ACT_KEEP_FIRMWARE,   // confirm the new firmware
   ACT_SCREEN_OPTIONS,  // options holds the new screen settings: save and apply
 };
 struct ScreenOptions { uint8_t off, bright, flip; };
@@ -241,9 +243,11 @@ class ScreenUi {
     if (v.phone.attempts != m_attempts) {  // a phone is pairing: its passkey is on this page
       m_attempts = v.phone.attempts;
       show(PAGE_PHONE);
+      m_trialHidden = true;
       wake(now);
     }
-    if (pin || v.otaPercent >= 0) wake(now);
+    m_trial = v.trialLeft > 0;
+    if (pin || m_trial || v.otaPercent >= 0) wake(now);
 
     if (b != BUTTON_NONE) {
       const bool wasAwake = m_awake;
@@ -257,6 +261,9 @@ class ScreenUi {
         // Nothing to press while firmware is being received.
       } else if (pinShown() && b == BUTTON_PRESS) {
         m_pinHidden = true;
+      } else if (trialShown()) {
+        if (b == BUTTON_HOLD) act.kind = ACT_KEEP_FIRMWARE;
+        else m_trialHidden = true;
       } else if (m_toastOn && b == BUTTON_PRESS) {
         m_toastOn = false;
       } else {
@@ -287,6 +294,16 @@ class ScreenUi {
       set(p.line[1], "PIN on its screen.");
       set(p.line[2], "Type it in the");
       set(p.line[3], "MeshBridge app now.");
+      return;
+    }
+    if (trialShown()) {
+      set(p.title, "New firmware");
+      set(p.line[0], "Open the phone app to");
+      set(p.line[1], "keep it, or hold the");
+      set(p.line[2], "button. Otherwise the");
+      set(p.line[3], "old one returns");
+      if (v.trialLeft < 60) set(p.line[4], "in less than 1 min.");
+      else set(p.line[4], "in %u min.", (unsigned)(v.trialLeft / 60));
       return;
     }
     if (m_toastOn) {
@@ -350,6 +367,7 @@ class ScreenUi {
   void wake(uint32_t now) { m_awake = true; m_lastUse = now; }
   void show(View v) { m_view = v; m_cursor = 0; }
   bool pinShown() const { return m_pin && !m_pinHidden; }
+  bool trialShown() const { return m_trial && !m_trialHidden && !pinShown(); }
   void startPairing(ScreenAction &act) { act.kind = ACT_PAIR_PHONE; show(PAGE_PHONE); }
 
   // ---- menus ---------------------------------------------------------------
@@ -553,6 +571,7 @@ class ScreenUi {
   uint16_t m_value = 0;
   ScreenActionKind m_confirm = ACT_NONE;       // VIEW_CONFIRM
   bool m_awake = true, m_pin = false, m_pinHidden = false, m_toastOn = false;
+  bool m_trial = false, m_trialHidden = false;  // new firmware waits to be confirmed
   uint32_t m_lastUse = 0, m_toastAt = 0, m_attempts = 0;
   char m_toast[2][SCREEN_COLS + 1] = {};
 };
