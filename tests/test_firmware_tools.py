@@ -134,7 +134,8 @@ def fake_builds(tmp_path, slots=2):
     nrf.mkdir()
     (esp / "boot_app0.bin").write_bytes(b"\x00" * 8192)
     for slug in esp32_slugs():
-        mcu = "esp32" if slug in ("esp32", "m5stick", "m5stack_atom", "m5stack_core") else \
+        mcu = "esp32" if slug in ("esp32", "m5stack_atom", "m5stack_core", "lilygo_t_display", "lilygo_lora32_v21",
+                                  "heltec_wifi_lora_32_v2") or slug.startswith("m5stick") else \
               "esp32c3" if "c3" in slug else "esp32c6" if "c6" in slug else "esp32s3"
         (esp / f"meshbridge_ble-{slug}.bin").write_bytes(b"\xe9" + os.urandom(3000))
         (esp / f"meshbridge_ble-{slug}.bootloader.bin").write_bytes(os.urandom(100))

@@ -52,6 +52,8 @@ void otaCommand(int, char **, uint8_t) {}
 void otaPhoneGone() {}
 void otaStatusLine(uint8_t) {}
 void otaOwnerPresent() {}
+void screenCommand(int, char **, uint8_t) {}
+void screenStatusLine(uint8_t) {}
 const char *otaMode() { return "none"; }
 bool otaSigned() { return false; }
 const char *otaBoard() { return "test"; }

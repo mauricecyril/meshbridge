@@ -29,7 +29,7 @@ permissions:
 env:
   ESP32_CORE: "esp32:esp32@3.3.4"     # rollback settings checked for this version
   NIMBLE: "NimBLE-Arduino@2.6.0"
-  LGFX: "LovyanGFX@1.3.2"             # boards with a screen
+  LGFX: "LovyanGFX@1.3.2"             # the bridge board's screen
 jobs:
   python:
     runs-on: ubuntu-latest
@@ -78,6 +78,8 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -I esp32/meshbridge_ble \
               esp32/tests/test_screen_logic.cpp -o /tmp/screentest && /tmp/screentest
+          g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -I esp32/meshbridge_ble \
+              esp32/tests/test_screen_config.cpp -o /tmp/screencfg && /tmp/screencfg
       - name: Both sketches use the same protobuf_lite.h and bridge_logic.h
         run: |
           cmp esp32/meshbridge_esp32/protobuf_lite.h esp32/meshbridge_ble/protobuf_lite.h

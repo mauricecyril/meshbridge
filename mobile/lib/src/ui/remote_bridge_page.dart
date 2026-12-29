@@ -15,6 +15,7 @@ import 'firmware_update_page.dart';
 import 'device_picker_page.dart';
 import 'remote_setup_wizard.dart';
 import 'remote_widgets.dart';
+import 'screen_setup_page.dart';
 import 'setting_widgets.dart';
 import '../service/settings_store.dart';
 
@@ -145,6 +146,7 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
                 _pairsCard(context),
                 if (c.mode.twoMeshtastic) _passthroughCard(context),
                 _relaySettingsCard(context),
+                _screenCard(context),
                 _statsCard(context),
                 _firmwareCard(context),
                 Wrap(
@@ -408,7 +410,11 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
               dense: true,
               title: Text(pairLabel(p, c.mode)),
               subtitle: c.mode.twoMeshtastic && (c.passthrough?.setting ?? Passthrough.off) != Passthrough.off
-                  ? Text(c.pairCrossesEncrypted(p) ? 'crosses encrypted (same channel on both radios)' : 'crosses as tagged text')
+                  ? Text(
+                      c.pairCrossesEncrypted(p)
+                          ? 'crosses encrypted (same channel on both radios)'
+                          : 'crosses as tagged text',
+                    )
                   : null,
               trailing: IconButton(
                 tooltip: 'Remove',
@@ -646,6 +652,31 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
       ),
     );
     if (ok == true) await c.resetAllSettings();
+  }
+
+  /// The board's screen: how it is doing, and the page to set up a wired one.
+  Widget _screenCard(BuildContext context) {
+    final s = c.screen;
+    if (s == null) return const SizedBox.shrink(); // older firmware, or an nRF52840 board
+    final wired = s.wired;
+    final name = wired?.model.label ?? s.unknownDisplay;
+    return Card(
+      child: ListTile(
+        leading: Icon(s.working ? Icons.monitor : Icons.warning_amber),
+        title: const Text('Screen and button'),
+        subtitle: Text(
+          s.builtIn
+              ? 'This board has its own screen. Press its button for the next page, hold it to choose.'
+              : name == null
+              ? 'Advanced: use a screen and a button that you wired to this board.'
+              : '$name: ${s.stateText}',
+        ),
+        trailing: s.builtIn ? null : const Icon(Icons.chevron_right),
+        onTap: s.builtIn
+            ? null
+            : () => Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => ScreenSetupPage(controller: c))),
+      ),
+    );
   }
 
   Widget _statsCard(BuildContext context) {

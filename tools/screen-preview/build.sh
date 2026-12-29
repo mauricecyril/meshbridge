@@ -14,7 +14,7 @@ mapfile -t sdl < <(sdl2-config --cflags --libs | tr " " "\n" | grep .)
 (cd "$work" && find "$LGFX/src/lgfx/Fonts" "$LGFX/src/lgfx/utility" -name '*.c' -print0 | xargs -0 -P 4 -n 4 gcc -O0 -c)
 g++ -std=c++17 -O0 -DLGFX_USE_V1 -I "$LGFX/src" -I "$HERE/../../esp32/meshbridge_ble" \
     "$HERE/preview.cpp" "$LGFX"/src/lgfx/v1/*.cpp "$work"/*.o "${sdl[@]}" -o "$work/preview"
-for size in "128 64 oled" "128 128 atoms3" "320 240 core"; do
+for size in "128 64 oled" "128 128 atoms3" "320 240 core" "240 135 stick" "160 80 small" "480 320 large"; do
   read -r w h name <<<"$size"
   "$work/preview" "$w" "$h" | python3 -I "$HERE/to_png.py" "$OUT/bridge-screens-$name.png"
 done

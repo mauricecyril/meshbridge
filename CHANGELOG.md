@@ -33,6 +33,15 @@ All notable changes. The project is pre-1.0: settings and behaviour may still ch
   M5Stick, M5Stack Core, AtomS3 and Heltec V3 show the radios, message counts, channels, the phone
   passkey and the settings. Press the button for the next screen, hold it for 1 second to choose or
   to pair a phone.
+- **Bridge board: use a screen you wired yourself** ([docs](docs/esp32-ble.md#a-screen-you-wired-yourself)).
+  Any ESP32, S3, C3 or C6 board can use an SSD1306, SH1106, SH1107, ST7735, ST7789, ILI9341 or
+  ST7796 display and an extra button. Choose the display and its GPIO pins in the app (**Bridge
+  board → Screen and button**) or with the new `screen` command; no special build is needed. Building
+  the sketch yourself now needs the LovyanGFX library for every ESP32 board.
+- **Bridge board: firmware for more boards with a screen**: M5StickC, M5StickC Plus and Plus2, LilyGO
+  T-Display and LoRa32 V2.1, Heltec WiFi LoRa 32 V2. Not tested on real boards yet.
+- **Bridge board: keep new firmware with the button on every ESP32 board.** Hold it for 1 second, also
+  without a screen. The light of ESP32-S3, C3 and C6 boards blinks until then.
 - **Bridge board: new firmware on trial is visible.** After an update the screen says **New firmware**
   until the phone app has confirmed it, and holding the button keeps it too. If the bridge went back
   to the previous firmware, the app's activity log says so.

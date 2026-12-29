@@ -140,11 +140,13 @@ For board prices see [hardware.md](hardware.md#esp32-bridge-board-setups-d-and-f
 | **ESP32-S3-DevKitC-1** (or any S3 dev board, Seeed XIAO ESP32S3) ✅ | ESP32-S3 | *ESP32S3 Dev Module* (`esp32s3`) | BOOT | use the port marked *UART* for the console, or set *USB CDC On Boot: Enabled* for the *USB* port |
 | M5Stack CoreS3 ✅ | ESP32-S3 | *M5CoreS3* (`m5stack_cores3`) | none (touch); use the app or `pairing` | big and pricier; the screen is not used yet |
 | **M5Stack M5Stick** (the original, black and white screen; not the M5StickC models) ✅ | ESP32 | *ESP32 Dev Module* (`esp32`), and remove the `//` in front of `#define ARDUINO_M5STICK` in `config.h` | front button | has a screen: status, passkey and settings without a phone or console |
+| M5Stack M5StickC / C Plus / C Plus2 ✅ | ESP32 | *M5StickC*, *M5StickCPlus*, *M5StickCPlus2* (`m5stack_stickc`, `m5stack_stickc_plus`, `m5stack_stickc_plus2`); for the first two *Partition Scheme: Default* | front button (M5) | color screen, battery |
 | M5Stack Atom Lite / Matrix ✅ | ESP32 | *M5Atom* (`m5stack_atom`) | top button | older chip, works; less spare memory |
 | M5Stack Core / Basic / Gray ✅ | ESP32 | *M5Core* (`m5stack_core`) | button A | has a screen; buttons B and C are not used |
 | ESP32 DevKitC / WROOM-32 boards ✅ | ESP32 | *ESP32 Dev Module* (`esp32`) | BOOT | the cheapest option |
 | ESP32-C3 / C6 boards (M5Stamp C3, M5Stack NanoC6, C3 SuperMini) ✅ | ESP32-C3 / C6 | *ESP32C3 Dev Module* / *ESP32C6 Dev Module* (`m5stack_stamp_c3`, `m5stack_nanoc6`) | BOOT (GPIO 9) / the button | single core; fine for this job |
-| A spare LoRa board (Heltec V3, …) | ESP32-S3 | its own setting, e.g. `heltec_wifi_lora_32_V3` | BOOT / PRG | works, and the V3's screen is used, but its LoRa radio sits unused |
+| LilyGO T-Display ✅ | ESP32 | *LilyGo T-Display* (`lilygo_t_display`) | BOOT (the other button steps through the screens too) | color screen; the T-Display-S3's screen is not supported |
+| A spare LoRa board (Heltec V2 ✅, V3 ✅, LilyGO LoRa32 V2.1 ✅, …) | ESP32 / S3 | its own setting, e.g. `heltec_wifi_lora_32_V3` | BOOT / PRG; the LoRa32 V2.1 has none (you can [add one](#a-screen-you-wired-yourself)) | works, and its OLED screen is used, but its LoRa radio sits unused |
 | ESP32-S2 | – | – | – | ❌ **no Bluetooth**, cannot work |
 
 The pairing button is chosen automatically from the board setting (see `PAIR_BUTTON_PIN` in
@@ -201,8 +203,9 @@ can change it. Note the channel slot numbers too (0 = Public).
 1. *File → Preferences → Additional boards manager URLs*: the Espressif URL from the
    [arduino-esp32 docs](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html).
 2. *Tools → Board → Boards Manager*: install **esp32 by Espressif Systems** (3.x).
-3. *Tools → Manage Libraries*: install **NimBLE-Arduino** by h2zero (2.x) and, for a board with a
-   screen, **LovyanGFX** by lovyan03 (1.3.x).
+3. *Tools → Manage Libraries*: install **NimBLE-Arduino** by h2zero (2.x) and **LovyanGFX**
+   by lovyan03 (1.3.x; it draws the screen. Not needed with `#define SCREEN_TYPE SCREEN_NONE` in
+   `config.h`).
 4. Open `esp32/meshbridge_ble/meshbridge_ble.ino`. The other files (`config.h`, `bridge.cpp`,
    `radios.cpp`, `control.cpp`, …) open as tabs.
 5. *(Option 1 only)* edit `config.h`, see section 5.
@@ -443,8 +446,9 @@ survive reboots.
 
 ### Screen and button
 
-Boards with a screen (M5Stick, M5Stack Core, AtomS3, Heltec V3) show what the bridge is doing.
-One button does everything:
+Boards with a screen (M5Stick, M5StickC models, M5Stack Core, AtomS3, LilyGO T-Display and LoRa32,
+Heltec V2 and V3) show what the bridge is doing, and so does [a screen you wire](#a-screen-you-wired-yourself)
+to any other ESP32 board. One button does everything:
 
 | Button | On the status screens | In the settings |
 |---|---|---|
@@ -473,6 +477,68 @@ One button does everything:
   the last connection ended with that Bluetooth code. Without that line no phone got as far as
   connecting. Useful when the app can't reach the bridge.
 - Radios and channel pairs are chosen in the app or on the console, not with the button.
+
+**Boards without a screen** have the same button for two things: **hold it for 1 second** to let a new
+phone pair and, after a firmware update, to **keep the new firmware**. While new firmware waits for
+that, the light on ESP32-S3, C3 and C6 DevKits and on the XIAO ESP32S3 blinks; it stays on for 2 seconds
+once it is kept. (Other boards, such as the plain ESP32 DevKit and the Atom Lite, give no sign.)
+
+| Board | Keep new firmware at the board |
+|---|---|
+| with a screen | hold the button while it says **New firmware** |
+| ESP32, S3, C3, C6 without a screen | hold the pairing button (BOOT on most boards) for 1 second |
+| LilyGO LoRa32 V2.1, M5Stack CoreS3 | no usable button: the phone app or `ota confirm` on the USB console, or a button you add (LoRa32) |
+| nRF52840 boards | not needed: they have no trial period, an update stays |
+
+### A screen you wired yourself
+
+Any ESP32, S3, C3 or C6 board can use a screen and a button wired to its pins, with the normal
+firmware. In the app: **Bridge board → Screen and button**. Pick a known board or module to start from,
+or the display chip and the GPIO numbers. The bridge checks them, saves them and restarts with the
+screen on.
+
+<img src="img/screen-setup.png" width="300" alt="The app's Screen and button page: display chip, size and pins">
+
+Or on the USB console:
+
+```
+> screen set ssd1306 sda=21 scl=22
+> screen set st7789 mosi=19 clk=18 cs=5 dc=16 rst=23 bl=4 w=135 h=240 btn=35
+> screen                      (what is set, and state=ok, not_found, no_memory or crashed)
+> screen off                  (no screen)
+> screen default              (what the board is sold with, SCREEN_WIRED_DEFAULT in config.h)
+```
+
+| Display chip | Usual size | Wires |
+|---|---|---|
+| `ssd1306` (also SSD1309, SSD1315), `sh1106` | 128x64 OLED | `sda scl` (I2C) or `mosi clk dc cs` (SPI) |
+| `sh1107` | 128x128 OLED, or `w=64` | same |
+| `st7735` | 128x160, or `w=80` | `mosi clk dc cs` |
+| `st7789` | 240x320, or `w=135 h=240`, `h=240`, `w=170` | same; modules without CS work |
+| `ili9341`, `st7796` | 240x320, 320x480 | same |
+
+| Word | Meaning (what is left out gets the usual value) |
+|---|---|
+| `rst` | reset pin of the display |
+| `bl`, `bllow=1` | backlight pin; lit when the pin is low |
+| `pwr`, `pwrhigh=1` | pin that switches the display's power on, by going low (or high) |
+| `btn` | a button between this pin and GND. Works like the board's own, except that it can't stand in for [someone at the board](#10-security) |
+| `w h` | size in pixels, upright. At least 126 across and 64 down once turned; 128x32 OLEDs are too small |
+| `rot` | quarter turns, 0-3 |
+| `inv=1` | swap light and dark |
+| `ox oy` | where the panel starts in the chip's memory, if the picture is shifted |
+| `addr` | I2C address, such as `0x3d`; without it, 0x3C and 0x3D are tried |
+| `mhz` | SPI clock; lower it if the picture is garbled over long wires |
+
+Connect the display's VCC to 3.3 V and its GND to GND. The bridge refuses pins that the chip needs
+itself (flash memory, USB, serial console), pins that can't drive anything (34-39 on the ESP32), and
+the board's own button. On the ESP32, GPIO 12 is allowed but can stop the board from starting. If wrong
+pins make the bridge crash while it starts the screen, it leaves the screen out the next time, so you
+can correct them. An SPI display can't answer: if it stays dark, `state=ok` only means the bridge is
+sending pictures. A factory reset forgets the screen.
+
+Touch, e-paper, parallel displays (T-Display-S3) and nRF52840 boards are not supported. So far
+only the original M5Stick's screen has been checked on a real board.
 
 ---
 
@@ -503,6 +569,7 @@ Replies are `ok <command>` or `err <command> <reason>`, plus data lines.
 | `pairing` | open the phone pairing window for 2 minutes |
 | `passkey` | show the phone passkey (**USB console only**) |
 | `passkey <123456>` | change the phone passkey (used for the next phone pairing) |
+| `screen`, `screen set …`, `screen off`, `screen default` | [a screen wired to the board](#a-screen-you-wired-yourself); changes restart the bridge |
 | `factory-reset` | back to `config.h` values, forget all radio and phone pairings, reboot |
 | `reboot` | restart the bridge |
 | `ota status` / `ota key` | firmware update state, and the release key this firmware accepts updates from |
@@ -804,12 +871,14 @@ esp32/meshbridge_ble/
 ├── control.cpp          BLE control service, pairing window, serial console, commands
 ├── screen.cpp           the button, and the screen on boards that have one (LovyanGFX)
 ├── screen_logic.h       pure C++: screens, menus, what a press does (host-tested)
+├── screen_config.h      pure C++: which wired screen, on which pins, and which pins are allowed (host-tested)
 ├── screen_draw.h        draws a page at any screen size
 ├── bridge_logic.h       pure C++: text hygiene, dedupe, outbox, channel pairs, message codecs
 ├── settings.h           pure C++: Settings struct, defaults, validation, command input checks
 └── protobuf_lite.h      copy of esp32/meshbridge_esp32/protobuf_lite.h (CI checks they match)
 esp32/tests/test_ble_bridge_logic.cpp   host tests for bridge_logic.h, settings.h, chacha_rng.h
 esp32/tests/test_screen_logic.cpp       host tests for screen_logic.h
+esp32/tests/test_screen_config.cpp      host tests for screen_config.h
 tools/screen-preview/                   draws every screen on a computer (the picture above)
 esp32/tests/test_ble_links.cpp          host test of radios.cpp and control.cpp on a fake Bluetooth stack
 tools/build-nrf52840.sh                 builds the nRF52840 UF2 files (see nrf52840.md)
@@ -846,8 +915,9 @@ for incompatible changes.
 **Library versions:** built and tested in CI with arduino-esp32 3.3.x and NimBLE-Arduino 2.6.0.
 NimBLE-Arduino 2.x changed many callback signatures from 1.x; 1.x will not compile.
 
-**Another screen:** set `SCREEN_TYPE` and its pins in `config.h` (an I2C SSD1306 needs nothing
-else), or add a `Screen` class to `screen.cpp`.
+**Another screen:** for a board sold with a supported display, add its `SCREEN_WIRED_DEFAULT` to
+`config.h`. For a display chip that is not in the list, follow the note at the top of
+`screen_config.h`.
 
 **Ideas:** split long messages into parts like the Pi version; more than one phone bond (needs
 `CONFIG_BT_NIMBLE_MAX_BONDS` raised via build flags).

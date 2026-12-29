@@ -15,6 +15,8 @@ time of writing (December 2026); check the project for the current terms.
 | [h2zero/NimBLE-Arduino](https://github.com/h2zero/NimBLE-Arduino) | Bluetooth LE stack for the Bluetooth bridge (`esp32/meshbridge_ble`) on ESP32 and nRF52840, central and peripheral roles, bonding | Apache-2.0 |
 | [lovyan03/LovyanGFX](https://github.com/lovyan03/LovyanGFX) | drives the bridge board's screen | BSD-2-Clause (FreeBSD) |
 | [m5stack/StickWatch](https://github.com/m5stack/StickWatch), [olikraus/u8g2](https://github.com/olikraus/u8g2), [nopnop2002/esp-idf-m5stick](https://github.com/nopnop2002/esp-idf-m5stick) | the M5Stick's screen pins, start-up commands and orientation (reference only, no code copied) | see each project |
+| [olikraus/u8g2](https://github.com/olikraus/u8g2), [m5stack/M5GFX](https://github.com/m5stack/M5GFX), [m5stack/M5Unified](https://github.com/m5stack/M5Unified) | start-up commands for SH1106 displays, the SH1107's offset, and the M5StickC Plus2's power-hold pin (reference only, no code copied) | see each project |
+| [Bodmer/TFT_eSPI](https://github.com/Bodmer/TFT_eSPI), [witnessmenow/ESP32-Cheap-Yellow-Display](https://github.com/witnessmenow/ESP32-Cheap-Yellow-Display), [meshtastic/firmware](https://github.com/meshtastic/firmware) | which pins the screens of LilyGO, Heltec and ESP32-2432S028 boards are on (reference only, no code copied) | see each project |
 | [h2zero/n-able-Arduino](https://github.com/h2zero/n-able-Arduino) | Arduino core that runs NimBLE (host and controller) on the nRF52840, so the same sketch builds there; its flash record store and TinyUSB serial | LGPL-2.1 |
 
 ## Phone app (`mobile/`)

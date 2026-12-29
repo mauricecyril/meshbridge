@@ -496,6 +496,7 @@ static void sendStatus(uint8_t to) {
   }
   out(to, "chan-end %u", g_settings.pairs.n);
   passthroughStatusLine(to);
+  screenStatusLine(to);
   sendSettings(to);
   out(to, "stats tomt=%u tomc=%u dropped=%u heap=%u up=%u pairing=%d boot=%s", (unsigned)g_stats.toMt,
       (unsigned)g_stats.toMc, (unsigned)g_stats.dropped, (unsigned)hwFreeHeap(), (unsigned)(millis() / 1000),
@@ -527,6 +528,9 @@ static void printHelp(uint8_t to) {
       "set <name> <value>             change one, e.g. set sender_limit 10 (see docs/esp32-ble.md)",
       "set <name> default|config      back to the recommended / the config.h value; set defaults = all",
       "ota [status|confirm|abort|key|allow] firmware updates (sent from the phone app; allow = I am at the board)",
+      "screen                         show the screen's state and pins",
+      "screen set <display> <pins>    use a screen wired to the board, e.g. screen set ssd1306 sda=21 scl=22",
+      "screen off|default             no screen / the one this board is sold with",
       "factory-reset                  back to config.h, forget all pairings",
       "reboot",
   };
@@ -691,6 +695,8 @@ void handleCommand(char *line, uint8_t replyTo) {
     out(replyTo, "ok passkey (used for the next phone pairing)");
   } else if (!strcmp(cmd, "ota")) {
     otaCommand(argc, argv, replyTo);
+  } else if (!strcmp(cmd, "screen")) {
+    screenCommand(argc, argv, replyTo);
   } else if (!strcmp(cmd, "factory-reset")) {
     out(replyTo, "ok factory-reset");
     factoryReset();

@@ -112,7 +112,7 @@ before any struct defined there.
 Also needs the **NimBLE-Arduino** library (2.x; 1.x will not compile).
 
 ```bash
-arduino-cli lib install "NimBLE-Arduino@2.6.0" "LovyanGFX@1.3.2"   # LovyanGFX: boards with a screen
+arduino-cli lib install "NimBLE-Arduino@2.6.0" "LovyanGFX@1.3.2"   # LovyanGFX: the screen
 arduino-cli compile --warnings all --fqbn esp32:esp32:esp32s3 esp32/meshbridge_ble
 arduino-cli compile --warnings all --fqbn esp32:esp32:heltec_wifi_lora_32_V3 esp32/meshbridge_ble
 
@@ -122,6 +122,8 @@ g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -I esp32/meshb
 # its screen and button
 g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -I esp32/meshbridge_ble \
     esp32/tests/test_screen_logic.cpp -o /tmp/screentest && /tmp/screentest
+g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -I esp32/meshbridge_ble \
+    esp32/tests/test_screen_config.cpp -o /tmp/screencfg && /tmp/screencfg
 ```
 
 All code lives in `.cpp`/`.h` files; the `.ino` only names the sketch. `protobuf_lite.h` is a

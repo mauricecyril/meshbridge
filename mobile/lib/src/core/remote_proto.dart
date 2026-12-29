@@ -16,6 +16,7 @@ import 'dart:typed_data';
 import 'bridge_core.dart';
 import 'passthrough.dart';
 import 'text.dart';
+import 'wired_screen.dart';
 
 class RemoteUuids {
   static const service = '6f6e7be0-4df4-4e8f-93a3-510a85320351';
@@ -379,6 +380,35 @@ class RemoteSettingEnd extends RemoteLine {
   const RemoteSettingEnd(this.count);
 }
 
+/// `screen builtin`, `screen none` or `screen <display> state=... sda=..`: the
+/// bridge's own screen. Sent by ESP32 firmware that can use a wired screen.
+class RemoteScreen extends RemoteLine {
+  /// The screen is part of the board: nothing to set.
+  final bool builtIn;
+
+  /// The wired screen that is set, or null for none (or one that is newer
+  /// than this app).
+  final WiredScreen? wired;
+
+  /// The display's name if [wired] is null although one is set.
+  final String? unknownDisplay;
+
+  /// ok, not_found, no_memory or crashed.
+  final String state;
+  const RemoteScreen({this.builtIn = false, this.wired, this.unknownDisplay, this.state = 'ok'});
+
+  bool get working => state == 'ok';
+
+  /// [state] in plain words.
+  String get stateText => switch (state) {
+    'ok' => wired != null && !wired!.isI2c ? 'on (this kind can\'t tell the bridge if it shows a picture)' : 'on',
+    'not_found' => 'not found: no screen answers on these pins',
+    'no_memory' => 'off: the board has too little memory for this size',
+    'crashed' => 'off: the bridge crashed while starting it. Check the pins and save again',
+    final s => s,
+  };
+}
+
 /// Free text for the activity log (also used for anything unrecognised).
 class RemoteLog extends RemoteLine {
   final String text;
@@ -503,6 +533,12 @@ RemoteLine parseRemoteLine(String line) {
         _int(kv['a2b']),
         _int(kv['b2a']),
       );
+    case 'screen' when words.length >= 2:
+      if (words[1] == 'builtin') return const RemoteScreen(builtIn: true);
+      if (words[1] == 'none') return const RemoteScreen();
+      final kv = _keyValues(words.skip(2));
+      final wired = WiredScreen.parse(words[1], kv);
+      return RemoteScreen(wired: wired, unknownDisplay: wired == null ? words[1] : null, state: kv['state'] ?? 'ok');
     case 'ptchan' when words.length >= 4:
       final mc = int.tryParse(words[1]), mt = int.tryParse(words[2]);
       if (mc != null && mt != null) return RemotePtChan(mc, mt, words[3] == 'encrypted');
@@ -670,6 +706,13 @@ class RemoteCommand {
 
   /// Every relay setting and tag back to the recommended values.
   static Uint8List resetAllSettings() => _line('set defaults');
+
+  /// Use a screen wired to the board. The bridge checks the pins, saves them
+  /// and restarts.
+  static Uint8List setScreen(WiredScreen screen) => _line('screen set ${screen.command}');
+
+  /// No screen. The bridge restarts.
+  static Uint8List screenOff() => _line('screen off');
 
   /// Pair with the radio again from scratch, right now.
   static Uint8List pair(RemoteRadioId r) => _line('pair ${r.tag}');
