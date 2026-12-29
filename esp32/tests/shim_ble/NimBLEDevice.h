@@ -1,6 +1,7 @@
 // A fake NimBLE-Arduino with just the calls radios.cpp and control.cpp make.
 // The test plays the radios and the phone (see test_ble_links.cpp).
 #pragma once
+#include "Arduino.h"
 #include <stdint.h>
 #include <functional>
 #include <string>
