@@ -76,6 +76,7 @@ void otaCommand(int, char **, uint8_t replyTo) { out(replyTo, "err ota updates n
 void otaStatusLine(uint8_t) {}
 const char *otaMode() { return "none"; }
 int otaPercent() { return -1; }
+uint32_t otaTrialSeconds() { return 0; }
 bool otaSigned() { return false; }
 
 // ===========================================================================
@@ -115,6 +116,11 @@ static uint32_t s_pendingSince = 0;
 const char *otaMode() { return esp_ota_get_next_update_partition(nullptr) ? "esp" : "none"; }
 bool otaSigned() { return !otaKeyUnset(OTA_PUBLIC_KEY); }
 int otaPercent() { return s.active && s.rx.size ? (int)((uint64_t)s.rx.next * 100 / s.rx.size) : -1; }
+uint32_t otaTrialSeconds() {
+  if (!s_pending || !OTA_CONFIRM_MINUTES) return 0;
+  const uint32_t gone = (millis() - s_pendingSince) / 1000, total = OTA_CONFIRM_MINUTES * 60;
+  return gone < total ? total - gone : 0;
+}
 
 static void stopTransfer() {
   if (!s.active) return;
@@ -157,6 +163,7 @@ void otaPoll(uint32_t now) {
   if (s_pending && OTA_CONFIRM_MINUTES && now - s_pendingSince > OTA_CONFIRM_MINUTES * 60000UL) {
     out(TO_ALL, "log update not confirmed within %u minutes; going back to the previous firmware",
         (unsigned)OTA_CONFIRM_MINUTES);
+    screenEnd();  // the previous firmware may not know this screen
     delay(300);
     esp_ota_mark_app_invalid_rollback_and_reboot();  // does not return if a previous image exists
     s_pending = false;  // no previous image to go back to: keep running this one
@@ -169,15 +176,17 @@ void otaPhoneGone() {
 
 void otaStatusLine(uint8_t sinks) {
   const char *state = s.active ? "receiving" : s_pending ? "unconfirmed" : "idle";
-  uint32_t left = 0;
-  if (s_pending && OTA_CONFIRM_MINUTES) {
-    const uint32_t gone = (millis() - s_pendingSince) / 1000;
-    const uint32_t total = OTA_CONFIRM_MINUTES * 60;
-    left = gone < total ? total - gone : 0;
-  }
   out(sinks, "ota state=%s mode=%s signed=%d board=%s got=%u size=%u confirm_in=%u owner_in=%u", state,
       otaMode(), otaSigned() ? 1 : 0, BOARD_ID, (unsigned)(s.active ? s.rx.next : 0),
-      (unsigned)(s.active ? s.rx.size : 0), (unsigned)left, (unsigned)ownerSecondsLeft());
+      (unsigned)(s.active ? s.rx.size : 0), (unsigned)otaTrialSeconds(), (unsigned)ownerSecondsLeft());
+  // Tell the phone once per start that the last update was undone: the
+  // bridge looks the same either way.
+  static bool told = false;
+  if (!told && (sinks & TO_PHONE) && !s.active && esp_ota_get_last_invalid_partition()) {
+    told = true;
+    out(TO_PHONE, "log the last firmware update was not kept (not confirmed in time, or it restarted first); "
+                  "this is the previous firmware");
+  }
 }
 
 // ECDSA P-256 over SHA-256 of the descriptor text. Constant inputs only;
@@ -351,6 +360,7 @@ static const uint8_t DFU_MAGIC_OTA_RESET = 0xA8;
 
 const char *otaMode() { return "dfu"; }
 int otaPercent() { return -1; }  // the bootloader receives it
+uint32_t otaTrialSeconds() { return 0; }
 bool otaSigned() { return false; }  // the bootloader installs any valid package
 
 void otaBegin() { ownerAtBoot(); }

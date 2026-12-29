@@ -1,6 +1,7 @@
 // A fake NimBLE-Arduino with just the calls radios.cpp and control.cpp make.
 // The test plays the radios and the phone (see test_ble_links.cpp).
 #pragma once
+#include "Arduino.h"
 #include <stdint.h>
 #include <functional>
 #include <string>
@@ -137,7 +138,15 @@ struct NimBLECharacteristic {
   void setCallbacks(NimBLECharacteristicCallbacks *) {}
   void setValue(const char *) {}
   NimBLEAttValue getValue() { return {}; }
-  bool notify(const uint8_t *, size_t, uint16_t) { return true; }
+  // `room`: notifications the stack still takes; one leaves every `msEach`.
+  static inline int room = 1000, sent = 0;
+  static inline uint32_t msEach = 0, lastFreed = 0;
+  bool notify(const uint8_t *, size_t, uint16_t) {
+    if (msEach && millis() - lastFreed >= msEach) { room++; lastFreed = millis(); }
+    if (room <= 0) return false;
+    room--; sent++;
+    return true;
+  }
 };
 struct NimBLEService {
   NimBLECharacteristic c;

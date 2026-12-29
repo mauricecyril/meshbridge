@@ -200,7 +200,8 @@ Bluetooth from **Android and iPhone**:
 4. **Install now.** Keep the screen open and the phone near the bridge. An ESP32 takes 1 to 3
    minutes; an nRF52840 about 2 minutes.
 5. The bridge restarts. The app reconnects, confirms the new version, and says
-   **Done. The bridge runs version …**
+   **Done. The bridge runs version …** Wait for that, and don't switch the bridge off before it:
+   until then the new firmware is on trial and any restart brings the previous one back.
 
 Radios, channel pairs, pairings and the passkey are kept.
 
@@ -221,7 +222,8 @@ and button, change over once, without a cable and without losing settings:
    then press the reset button on its side twice quickly for off, and once for on.
 3. Within 5 minutes: **Bridge board → Firmware → Update → Choose a .bin file on this phone**.
 
-After that, **Newest from GitHub** finds the M5Stick build by itself. A bridge that only installs
+After that, **Newest from GitHub** finds the M5Stick build by itself. If the screen goes dark for good later,
+check the version in the app: the bridge may have gone back to the old firmware (next table). A bridge that only installs
 signed firmware refuses this step (the signature names the board): use USB instead, which erases
 the settings. Only do this on an M5Stick: the app can't tell which board a plain ESP32 build runs on.
 
@@ -232,7 +234,7 @@ the settings. Only do this on an M5Stick: the app can't tell which board a plain
 | Transfer stops (phone too far, app closed, Cancel) | ESP32: keeps the current firmware; the half-written slot is never used | Move closer and try again |
 | The file is damaged or not for this board | Refuses it before switching (SHA-256, signature, chip check) | Nothing; it keeps running |
 | New ESP32 firmware does not start, crashes or hangs | The bootloader goes back to the previous version by itself | Nothing; the app says it rolled back |
-| New ESP32 firmware starts but the phone never confirms it | Goes back to the previous version after 10 minutes | Reconnect within 10 minutes, or let it roll back |
+| New ESP32 firmware starts but the phone never confirms it | Goes back to the previous version after 10 minutes, or at the next restart | Reconnect within 10 minutes (or hold the button on a board with a screen); if it went back, install again |
 | nRF52840 transfer stops halfway | Stays in its update mode, waiting (it has no previous copy to go back to) | Tap **Send again** near the board, or copy the `.uf2` by USB ([section 5](#5-first-install-on-nrf52840-boards-copy-a-file)) |
 
 ---

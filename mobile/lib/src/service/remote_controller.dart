@@ -121,6 +121,9 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
 
   bool get connected => link.isReady;
 
+  /// True if the link is off and won't try again by itself.
+  bool get linkStopped => link.state == LinkState.idle;
+
   /// What the connected bridge connects (MeshCore-Meshtastic for older
   /// firmware that does not say).
   BridgeMode get mode => hello?.mode ?? BridgeMode.meshcoreMeshtastic;
@@ -376,6 +379,11 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
         switchingMode = false;
         if (line.otaMode != OtaMode.none && !otaKeyKnown) {
           unawaited(_send(RemoteCommand.otaKey()));
+        }
+        // Older firmware can lose the end of its long status, where it says
+        // that an update needs confirming: ask for that line by itself.
+        if (line.otaMode == OtaMode.esp && !updating) {
+          unawaited(_send(RemoteCommand.otaStatus()));
         }
         if (protocolMismatch) {
           _log(

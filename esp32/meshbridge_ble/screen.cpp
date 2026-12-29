@@ -43,6 +43,7 @@ void screenBegin() { beginButton(); }
 void screenPoll(uint32_t now) {
   if (readButton(now) == BUTTON_HOLD) pairByButton();
 }
+void screenEnd() {}
 
 #else
 // ===========================================================================
@@ -206,6 +207,10 @@ void screenBegin() {
   s_ui.begin(millis());
 }
 
+void screenEnd() {
+  if (s_present) light(false);
+}
+
 static void collect(BridgeView &v) {
   v = {};
   v.mode = radiosMode();
@@ -223,6 +228,7 @@ static void collect(BridgeView &v) {
   v.phone.passkey = NO_PIN;
 #endif
   v.otaPercent = otaPercent();
+  v.trialLeft = otaTrialSeconds();
   v.deviceName = g_deviceName;
   v.version = FW_VERSION;
   v.board = otaBoard();
@@ -255,12 +261,24 @@ static void act(const ScreenAction &a, uint32_t now) {
       break;
     }
     case ACT_RESTART:
+      // Any restart undoes firmware that is still on trial. Someone who got
+      // through the menu to here has seen it work: keep it.
+      if (otaTrialSeconds()) {
+        snprintf(cmd, sizeof(cmd), "ota confirm");
+        handleCommand(cmd, TO_SERIAL);
+      }
       bridgeReboot("restart");
       break;
     case ACT_SET_TUNABLE:
       snprintf(cmd, sizeof(cmd), "set %s %u", TUNABLES[a.id].key, (unsigned)a.value);
       handleCommand(cmd, TO_SERIAL);
       s_ui.toast("Saved", "", now);
+      break;
+    case ACT_KEEP_FIRMWARE:
+      snprintf(cmd, sizeof(cmd), "ota confirm");
+      handleCommand(cmd, TO_SERIAL);
+      if (otaTrialSeconds()) s_ui.toast("Could not keep it;", "try the phone app", now);
+      else s_ui.toast("New firmware kept", "", now);
       break;
     case ACT_SCREEN_OPTIONS:
       g_settings.screenOff = a.options.off;

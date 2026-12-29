@@ -464,8 +464,14 @@ One button does everything:
   goes back to the status and drops an unsaved change.
 - The screen **turns off after 5 minutes** (OLED screens wear where they are always lit). A press
   turns it on again. It also comes on when a radio asks for its PIN or a phone starts pairing.
+- After a firmware update the screen says **New firmware** until the phone app has reconnected and
+  confirmed it. Holding the button keeps it too. Otherwise the bridge goes back to the previous
+  firmware after 10 minutes, or as soon as it restarts.
 - When a radio shows a **PIN on its screen**, the bridge's screen says so, but the PIN is still
   typed in the app or on the USB console.
+- *Tries 3, code 531* on the **Phone app** screen: phones connected three times since the start, and
+  the last connection ended with that Bluetooth code. Without that line no phone got as far as
+  connecting. Useful when the app can't reach the bridge.
 - Radios and channel pairs are chosen in the app or on the console, not with the button.
 
 ---

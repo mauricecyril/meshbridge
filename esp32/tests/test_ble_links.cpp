@@ -189,6 +189,24 @@ int main() {
   NimBLEDevice::adv.on = false;
   run(10000);
   CHECK(!NimBLEDevice::adv.on);
+
+  // The status is longer than the stack's queue: no line may get lost.
+  phone.enc = phone.auth = phone.bonded = true;
+  NimBLEDevice::server.cb->onAuthenticationComplete(phone);
+  run(50);
+  using Chr = NimBLECharacteristic;
+  Chr::room = 12; Chr::msEach = 30; Chr::sent = 0;
+  for (int i = 0; i < 40; i++) controlNotify("line", 4);
+  CHECK(Chr::sent == 40);
+  // Nothing moves any more: the bridge waits once, not for every line.
+  Chr::room = 0; Chr::msEach = 0;
+  const uint32_t before = g_fakeMillis;
+  for (int i = 0; i < 40; i++) controlNotify("line", 4);
+  CHECK(g_fakeMillis - before < 1000);
+  Chr::room = 1000;
+  controlNotify("line", 4);
+  CHECK(Chr::sent == 41);
+
   NimBLEDevice::server.peers.clear();
   NimBLEDevice::server.cb->onDisconnect(&NimBLEDevice::server, phone, 0);
   run(5000);

@@ -144,6 +144,7 @@ const char *g_bootReason = "unknown";
 
 void bridgeReboot(const char *why) {
   out(TO_ALL, "log rebooting (%s)", why);
+  screenEnd();
   delay(300);  // let the line reach the console and the phone
   hwRestart(why);  // the reason survives the restart (see platform.cpp)
 }
