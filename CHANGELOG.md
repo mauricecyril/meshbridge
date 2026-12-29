@@ -20,6 +20,14 @@ All notable changes. The project is pre-1.0: settings and behaviour may still ch
   seconds. While connecting to a radio it leaves airtime for the phone. The app retries the bridge
   at most about 15 s apart (was 60 s) and explains Android errors 133 and 147.
 
+- **Bridge board: updates over Bluetooth that undid themselves.** The bridge lost the end of its
+  status when it was longer than Bluetooth could take at once, so the app never learned that new
+  firmware needed confirming, and the bridge went back to the old one. The bridge now waits for
+  room, and the app also asks for that line. The app keeps trying for 9 minutes (was 3) and no longer
+  advises switching the bridge off, which undoes the update.
+- **Bridge board: a screen that looked frozen.** The display is switched off before a restart, and
+  *Restart bridge* in the menu keeps new firmware instead of undoing it.
+
 ### Added
 - **Bridge board: status screen and button menu** ([docs](docs/esp32-ble.md#screen-and-button)).
   M5Stick, M5Stack Core, AtomS3 and Heltec V3 show the radios, message counts, channels, the phone

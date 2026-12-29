@@ -69,6 +69,8 @@ struct PhoneView {
   uint16_t pairingLeft;   // seconds the pairing window stays open (0 = closed)
   uint32_t passkey;       // NO_PIN = don't show it
   uint32_t attempts;      // phones that started pairing since the start
+  uint16_t links;         // phone connections since the start, whether they got through or not
+  uint16_t lastDrop;      // why the last one ended (NimBLE code), 0 = none ended yet
 };
 
 struct BridgeView {
@@ -516,6 +518,9 @@ class ScreenUi {
     set(p.line[0], "%s", v.deviceName);
     if (v.phone.connected) set(p.line[1], "Phone connected");
     else if (!v.phone.pairingLeft) set(p.line[1], "No phone connected");
+    // For finding out why a phone can't get through.
+    if (!v.phone.connected && v.phone.lastDrop)
+      set(p.line[2], "Tries %u, code %u", (unsigned)v.phone.links, (unsigned)v.phone.lastDrop);
     if (v.phone.pairingLeft) {
       if (!v.phone.connected)
         set(p.line[1], "Can pair for %u:%02u", (unsigned)(v.phone.pairingLeft / 60), (unsigned)(v.phone.pairingLeft % 60));

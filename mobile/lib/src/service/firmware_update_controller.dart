@@ -55,6 +55,10 @@ class FirmwareUpdateController extends ChangeNotifier {
 
   FirmwareUpdateController(this.remote, {FirmwareSettings? settings}) : settings = settings ?? FirmwareSettings();
 
+  /// How long to wait for the bridge after the update: a little less than the
+  /// 10 minutes it waits for us (OTA_CONFIRM_MINUTES).
+  static const reconnectTimeout = Duration(minutes: 9);
+
   UpdateStep step = UpdateStep.start;
   String status = '';
   String? error;
@@ -391,12 +395,23 @@ class FirmwareUpdateController extends ChangeNotifier {
     }
 
     remote.addListener(onState);
+    // Two things could leave us waiting while the bridge undoes the update:
+    // the link gives up after a failed pairing (so it doesn't keep asking for
+    // the passkey), and older firmware can lose the end of its long status,
+    // where it says that the update needs confirming.
+    final retry = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (remote.linkStopped) {
+        unawaited(remote.connect());
+      } else if (newHello != null && !status.isCompleted) {
+        unawaited(remote.sendLine(RemoteCommand.otaStatus()));
+      }
+    });
     final sub = remote.lines.listen((l) {
       if (l is RemoteHello && (sawDrop || mode == OtaMode.dfu)) newHello = l;
       if (l is RemoteOtaStatus && newHello != null && !status.isCompleted) status.complete(l);
     });
     try {
-      final st = await status.future.timeout(const Duration(minutes: 3));
+      final st = await status.future.timeout(reconnectTimeout);
       final runs = newHello?.firmware ?? '?';
       if (st.unconfirmed) {
         if (!await remote.sendLine(RemoteCommand.otaConfirm())) {
@@ -423,10 +438,13 @@ class FirmwareUpdateController extends ChangeNotifier {
       _fail(
         'The bridge did not reconnect after the update.',
         recovery:
-            'Switch the bridge off and on, and open this screen again. If the new firmware does not work, the '
-            'bridge goes back to the previous one by itself.',
+            'Don\'t switch the bridge off: until the app or the bridge\'s button has confirmed the new firmware, any '
+            'restart brings the old one back. Close and reopen this app and open the bridge board page; it confirms '
+            'the update when it connects. If the bridge\'s screen says "New firmware", holding its button for 1 second '
+            'keeps it too. Otherwise the bridge goes back to the previous firmware after 10 minutes.',
       );
     } finally {
+      retry.cancel();
       remote.removeListener(onState);
       await sub.cancel();
     }

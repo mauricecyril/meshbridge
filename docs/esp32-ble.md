@@ -469,6 +469,9 @@ One button does everything:
   firmware after 10 minutes, or as soon as it restarts.
 - When a radio shows a **PIN on its screen**, the bridge's screen says so, but the PIN is still
   typed in the app or on the USB console.
+- *Tries 3, code 531* on the **Phone app** screen: phones connected three times since the start, and
+  the last connection ended with that Bluetooth code. Without that line no phone got as far as
+  connecting. Useful when the app can't reach the bridge.
 - Radios and channel pairs are chosen in the app or on the console, not with the button.
 
 ---

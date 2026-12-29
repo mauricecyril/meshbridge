@@ -272,6 +272,8 @@ static void testTrial() {
   Bench d;
   d.v.trialLeft = 500; d.step(BUTTON_NONE);
   d.v.phone.attempts = 1; d.step(BUTTON_NONE); CHECK(d.title("Phone app"));
+  d.v.phone.links = 3; d.v.phone.lastDrop = 531; d.step(BUTTON_NONE); CHECK(d.shows("Tries 3, code 531"));
+  d.v.phone.connected = true; d.step(BUTTON_NONE); CHECK(!d.shows("Tries"));
 }
 
 static void testRandom(uint8_t mode) {  // the mode never changes without a restart
@@ -288,7 +290,8 @@ static void testRandom(uint8_t mode) {  // the mode never changes without a rest
       b.v.queued[rand() % 2] = (uint8_t)(rand() % 13);
       b.v.bootReason = "software_reset_and_more_words";
       b.v.board = "A_BOARD_NAME_MUCH_LONGER_THAN_THE_SCREEN";
-      b.v.phone = {rand() % 2 == 0, (uint16_t)(rand() % 121), (uint32_t)(rand() % 1000000), (uint32_t)(rand() % 3)};
+      b.v.phone = {rand() % 2 == 0, (uint16_t)(rand() % 121), (uint32_t)(rand() % 1000000), (uint32_t)(rand() % 3),
+                   (uint16_t)rand(), (uint16_t)rand()};
       b.v.radio[rand() % 2] = {rand() % 4 != 0, rand() % 2 == 0, rand() % 8 == 0, states[rand() % 7], "silent"};
       b.s.screenOff = (uint8_t)rand();
     }

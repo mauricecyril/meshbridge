@@ -137,7 +137,15 @@ struct NimBLECharacteristic {
   void setCallbacks(NimBLECharacteristicCallbacks *) {}
   void setValue(const char *) {}
   NimBLEAttValue getValue() { return {}; }
-  bool notify(const uint8_t *, size_t, uint16_t) { return true; }
+  // `room`: notifications the stack still takes; one leaves every `msEach`.
+  static inline int room = 1000, sent = 0;
+  static inline uint32_t msEach = 0, lastFreed = 0;
+  bool notify(const uint8_t *, size_t, uint16_t) {
+    if (msEach && millis() - lastFreed >= msEach) { room++; lastFreed = millis(); }
+    if (room <= 0) return false;
+    room--; sent++;
+    return true;
+  }
 };
 struct NimBLEService {
   NimBLECharacteristic c;

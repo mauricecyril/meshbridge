@@ -10,5 +10,6 @@
 
 extern uint32_t g_fakeMillis;
 inline uint32_t millis() { return g_fakeMillis; }
+inline void delay(uint32_t ms) { g_fakeMillis += ms; }
 struct FakeSerial { int available() { return 0; } int read() { return -1; } };
 extern FakeSerial Serial;

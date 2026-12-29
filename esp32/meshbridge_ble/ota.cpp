@@ -163,6 +163,7 @@ void otaPoll(uint32_t now) {
   if (s_pending && OTA_CONFIRM_MINUTES && now - s_pendingSince > OTA_CONFIRM_MINUTES * 60000UL) {
     out(TO_ALL, "log update not confirmed within %u minutes; going back to the previous firmware",
         (unsigned)OTA_CONFIRM_MINUTES);
+    screenEnd();  // the previous firmware may not know this screen
     delay(300);
     esp_ota_mark_app_invalid_rollback_and_reboot();  // does not return if a previous image exists
     s_pending = false;  // no previous image to go back to: keep running this one

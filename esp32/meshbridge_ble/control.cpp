@@ -47,6 +47,8 @@ static NimBLECharacteristic *s_output = nullptr;
 static uint16_t s_phoneHandle = BLE_HS_CONN_HANDLE_NONE;
 static bool s_phoneTrusted = false;  // encrypted + authenticated
 static uint32_t s_phoneSince = 0;     // when the phone connected
+// For the screen's "Phone app" page. Written by the Bluetooth task only.
+static volatile uint16_t s_phoneLinks = 0, s_lastDrop = 0;
 #endif
 
 // Pairing window and failed pairings since the last good one. Read by the
@@ -59,6 +61,7 @@ static uint32_t s_pairAttempts = 0;  // phones that started pairing since the st
 static const bool PASSKEY_IS_RANDOM = CONTROL_PASSKEY < 0;
 
 #if ENABLE_BLE_CONTROL
+static const uint32_t NOTIFY_WAIT_MS = 500;   // longest wait to hand a line to the Bluetooth stack
 static const uint32_t ADV_RESTART_MS = 3000;  // not advertising this long with no phone: start again
 #endif
 
@@ -76,6 +79,8 @@ bool phoneConnected() {
 void phoneView(PhoneView &v) {
 #if ENABLE_BLE_CONTROL
   v.connected = s_phoneTrusted && phoneConnected();
+  v.links = s_phoneLinks;
+  v.lastDrop = s_lastDrop;
 #else
   v.connected = false;
 #endif
@@ -118,8 +123,22 @@ void controlEnsurePasskey() {
 
 void controlNotify(const char *line, size_t len) {
 #if ENABLE_BLE_CONTROL
-  if (s_output && s_phoneTrusted && s_phoneHandle != BLE_HS_CONN_HANDLE_NONE)
-    s_output->notify((const uint8_t *)line, len, s_phoneHandle);
+  if (!s_output || !s_phoneTrusted || s_phoneHandle == BLE_HS_CONN_HANDLE_NONE) return;
+  // The stack holds only about a dozen unsent notifications and refuses more.
+  // The status is longer than that, so wait for room instead of losing its
+  // end. Called on the loop task only (never from a Bluetooth callback, which
+  // could not wait). If nothing moves, the link is as good as gone: don't
+  // hold up the bridge for every following line as well.
+  static uint32_t stuckAt = 0;
+  static bool stuck = false;
+  if (stuck && millis() - stuckAt > NOTIFY_WAIT_MS * 4) stuck = false;
+  const uint32_t start = millis();
+  while (!s_output->notify((const uint8_t *)line, len, s_phoneHandle)) {
+    if (stuck) return;
+    if (millis() - start >= NOTIFY_WAIT_MS) { stuck = true; stuckAt = millis(); return; }
+    delay(5);
+  }
+  stuck = false;
 #else
   (void)line; (void)len;
 #endif
@@ -141,9 +160,11 @@ static void forgetPhones(const NimBLEAddress *keep) {
 
 class ServerCallbacks : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer *, NimBLEConnInfo &info) override {
+    s_phoneLinks = s_phoneLinks + 1;
     postEvent(EV_PHONE_CONNECTED, 0, info.getConnHandle());
   }
-  void onDisconnect(NimBLEServer *, NimBLEConnInfo &info, int) override {
+  void onDisconnect(NimBLEServer *, NimBLEConnInfo &info, int reason) override {
+    s_lastDrop = (uint16_t)reason;
     postEvent(EV_PHONE_DISCONNECTED, 0, info.getConnHandle());
   }
   // A phone is pairing and must type the passkey we "display".
@@ -466,6 +487,7 @@ static void sendStatus(uint8_t to) {
   out(to, "hello meshbridge-ble proto=%d fw=%s hw=%s board=%s ota=%s signed=%d mode=%s pt=%s set=1", CONTROL_PROTOCOL,
       FW_VERSION, hwChipName(), otaBoard(), otaMode(), otaSigned() ? 1 : 0, modeName(radiosMode()),
       passthroughName(g_settings.passthrough));
+  otaStatusLine(to);  // early: the app confirms a new firmware when it sees this
   radioStatusLine(RADIO_MT, to);
   radioStatusLine(RADIO_MC, to);
   for (uint8_t i = 0; i < g_settings.pairs.n; i++) {
@@ -478,7 +500,6 @@ static void sendStatus(uint8_t to) {
   out(to, "stats tomt=%u tomc=%u dropped=%u heap=%u up=%u pairing=%d boot=%s", (unsigned)g_stats.toMt,
       (unsigned)g_stats.toMc, (unsigned)g_stats.dropped, (unsigned)hwFreeHeap(), (unsigned)(millis() / 1000),
       pairingOpen() ? 1 : 0, g_bootReason);
-  otaStatusLine(to);
 }
 
 static void printHelp(uint8_t to) {

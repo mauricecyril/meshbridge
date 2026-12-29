@@ -147,3 +147,4 @@ void handleCommand(char *line, uint8_t replyTo);
 // ---------------------------------------------------------------------------
 void screenBegin();             // after the settings are loaded
 void screenPoll(uint32_t now);  // in loop()
+void screenEnd();               // before a restart: the display would keep its last picture
