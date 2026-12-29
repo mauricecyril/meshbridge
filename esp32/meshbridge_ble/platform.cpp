@@ -89,7 +89,14 @@ void hwSaveSettings(const void *src, size_t len) { s_prefs.putBytes("cfg", src, 
 void hwEraseSettings() {
   s_prefs.remove("cfg");
   s_prefs.remove("pkfail");
+  hwEraseScreen();
 }
+
+bool hwLoadScreen(void *dst, size_t len) {
+  return s_prefs.getBytesLength("screen") == len && s_prefs.getBytes("screen", dst, len) == len;
+}
+void hwSaveScreen(const void *src, size_t len) { s_prefs.putBytes("screen", src, len); }
+void hwEraseScreen() { s_prefs.remove("screen"); }
 
 uint8_t hwLoadPairFailures() { return s_prefs.getUChar("pkfail", 0); }
 void hwSavePairFailures(uint8_t n) {

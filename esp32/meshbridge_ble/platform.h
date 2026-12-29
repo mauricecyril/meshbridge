@@ -62,6 +62,14 @@ void hwEraseSettings();
 uint8_t hwLoadPairFailures();
 void hwSavePairFailures(uint8_t n);
 
+#if PLATFORM_ESP32
+// The screen somebody wired to the board (ScreenConfig in screen_config.h),
+// apart from the other settings: only ESP32 boards can have one.
+bool hwLoadScreen(void *dst, size_t len);
+void hwSaveScreen(const void *src, size_t len);
+void hwEraseScreen();
+#endif
+
 // Short critical section for data shared between the Bluetooth task and loop().
 void hwLock();
 void hwUnlock();

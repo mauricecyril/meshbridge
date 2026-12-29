@@ -15,6 +15,7 @@ import 'package:meshbridge_mobile/src/service/remote_controller.dart';
 import 'package:meshbridge_mobile/src/service/settings_store.dart';
 import 'package:meshbridge_mobile/src/ui/remote_bridge_page.dart';
 import 'package:meshbridge_mobile/src/ui/remote_setup_wizard.dart';
+import 'package:meshbridge_mobile/src/ui/screen_setup_page.dart';
 
 import 'fake_radios.dart';
 
@@ -131,5 +132,38 @@ void main() {
     await c.disconnect();
     c.dispose();
     await settle();
+  });
+
+  testWidgets('wired screen screenshot', skip: !_enabled, (tester) async {
+    tester.view.physicalSize = const Size(780, 2100);
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.reset);
+    final esp = FakeEsp32Bridge()
+      ..chip = 'esp32'
+      ..screen = 'st7789 state=ok mosi=19 clk=18 cs=5 dc=16 rst=23 bl=4 btn=35 w=135 h=240 rot=1 inv=1';
+    final c = RemoteController(
+      ble: FakeBle({'esp': esp}),
+      store: _Store(const SavedRadio('esp', 'MeshBridge-AB12')),
+      usePlatform: false,
+    );
+    await c.init();
+    await c.connect();
+    await tester.pump();
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(
+          colorSchemeSeed: Colors.teal,
+          useMaterial3: true,
+          fontFamily: 'Inter',
+          fontFamilyFallback: const ['DejaVuSans'],
+        ),
+        home: ScreenSetupPage(controller: c),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('../../docs/img/screen-setup.png'));
+    await c.disconnect();
+    c.dispose();
   });
 }

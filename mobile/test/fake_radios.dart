@@ -239,6 +239,12 @@ class FakeEsp32Bridge extends FakeRadio {
   final Map<String, String> tags = {'tag_from_mc': '[MC]', 'tag_from_mt': '[MT]'};
   static const _tagDefaults = {'tag_from_mc': '[MC]', 'tag_from_mt': '[MT]'};
 
+  /// Chip in the hello line.
+  String chip = 'nrf52840';
+
+  /// What firmware with screen support says after "screen ", or null.
+  String? screen;
+
   FakeEsp32Bridge() : super(RemoteUuids.service);
 
   void _settingLine(String k) {
@@ -328,7 +334,7 @@ class FakeEsp32Bridge extends FakeRadio {
     switch (w[0]) {
       case 'status':
         say(
-          'hello meshbridge-ble proto=1 fw=0.1.0 hw=nrf52840${mode != null ? ' mode=$mode' : ''}'
+          'hello meshbridge-ble proto=1 fw=0.1.0 hw=$chip${mode != null ? ' mode=$mode' : ''}'
           '${hasSettings ? ' set=1' : ''}',
         );
         say('radio mt ready addr=$mtAddr pin=${mtPin ? 'set' : 'none'} name=Meshtastic_ab12 pin_wait=0');
@@ -337,6 +343,7 @@ class FakeEsp32Bridge extends FakeRadio {
           say('chan $p');
         }
         say('chan-end ${pairs.length}');
+        if (screen != null) say('screen $screen');
         if (hasSettings) _settings();
         say('stats tomt=3 tomc=4 dropped=1 heap=200000 up=3700 pairing=0 boot=power_dip');
       case 'scan':
@@ -385,6 +392,14 @@ class FakeEsp32Bridge extends FakeRadio {
           say('chan $p');
         }
         say('chan-end ${pairs.length}');
+      case 'screen' when screen != null:
+        if (line.contains('=6 ')) {
+          say('err screen sda: GPIO 6 is used by the flash memory');
+          return;
+        }
+        screen = w[1] == 'off' ? 'none' : '${w[2]} state=ok ${w.skip(3).join(' ')}';
+        say('ok screen (restarting)');
+        onWrite(c, Uint8List.fromList(utf8.encode('status'))); // back after the restart
       case 'set' when hasSettings:
         _set(w);
       case 'mode' when mode != null && w.length > 1:

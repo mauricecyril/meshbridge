@@ -109,7 +109,8 @@ static const ChannelPair DEFAULT_CHANNEL_PAIRS[] = {
 
 // The bridge's button. Hold 1 s: opens the pairing window. On boards with a
 // screen it also steps through the screens and settings (short press = next,
-// hold = choose; see "Screen and button" in docs/esp32-ble.md). Picked from the board
+// hold = choose; see "Screen and button" in docs/esp32-ble.md). Holding it also
+// keeps firmware that was just installed over Bluetooth. Picked from the board
 // you select in the Arduino IDE / arduino-cli; set your own GPIO (or -1 for
 // none) by replacing the whole #if block with one #define.
 // -1 = none: the window also opens at every start (power-on or reset button).
@@ -143,33 +144,57 @@ static const ChannelPair DEFAULT_CHANNEL_PAIRS[] = {
 // ---------------------------------------------------------------------------
 // Screen (docs/esp32-ble.md, "Screen and button")
 // ---------------------------------------------------------------------------
-//   SCREEN_NONE        no screen; the button only opens the pairing window
+//   SCREEN_WIRED       a screen somebody connects to the board's pins. Which
+//                      one, and to which pins, is set in the phone app
+//                      ("Screen and button") or with "screen set ..." on the
+//                      console, so one firmware fits all. SCREEN_WIRED_DEFAULT
+//                      is what a new bridge starts with ("" = no screen);
+//                      boards sold with such a screen have theirs below.
 //   SCREEN_M5STICK     the original M5Stick's SH1107
 //   SCREEN_M5_COLOR    M5Stack boards LovyanGFX recognises by itself: Core
 //                      (Basic, Gray), AtomS3, StickC, StickC Plus and Plus2.
-//                      An AtomS3 Lite has no screen, which it notices.
-//   SCREEN_SSD1306     128x64 SSD1306 on I2C, with the pins below
-// Picked from the board, like the button; replace the whole #if block with
-// your own #define lines for a screen you wired yourself. Screens need the
-// LovyanGFX library. ESP32 only: nRF52840 builds have no screen support.
+//                      If it finds none (AtomS3 Lite), like SCREEN_WIRED.
+//   SCREEN_NONE        no screen at all, and no LovyanGFX library needed
+// Picked from the board, like the button. ESP32 only: nRF52840 builds have no
+// screen support.
 #define SCREEN_NONE 0
 #define SCREEN_M5STICK 1
 #define SCREEN_M5_COLOR 2
-#define SCREEN_SSD1306 3
-#if defined(ARDUINO_M5STICK)
+#define SCREEN_WIRED 3
+#if defined(NRF52840_XXAA)
+#define SCREEN_TYPE SCREEN_NONE
+#elif defined(ARDUINO_M5STICK)
 #define SCREEN_TYPE SCREEN_M5STICK
 #elif defined(ARDUINO_M5STACK_ATOMS3) || defined(ARDUINO_M5STACK_CORE) || defined(ARDUINO_M5STACK_STICKC) || \
     defined(ARDUINO_M5STACK_STICKC_PLUS) || defined(ARDUINO_M5STACK_STICKC_PLUS2)
 #define SCREEN_TYPE SCREEN_M5_COLOR
-#elif defined(ARDUINO_HELTEC_WIFI_LORA_32_V3) || defined(ARDUINO_heltec_wifi_lora_32_V3)
-#define SCREEN_TYPE SCREEN_SSD1306
-#define SCREEN_SDA 17
-#define SCREEN_SCL 18
-#define SCREEN_RST 21          // -1 = not connected
-#define SCREEN_POWER_PIN 36    // driven low to power the screen; -1 = always powered
-#define SCREEN_ROTATION 2      // 0-3, quarter turns
 #else
-#define SCREEN_TYPE SCREEN_NONE
+#define SCREEN_TYPE SCREEN_WIRED
+#endif
+// The words are explained in screen_config.h and docs/esp32-ble.md.
+#if defined(ARDUINO_HELTEC_WIFI_LORA_32_V3) || defined(ARDUINO_heltec_wifi_lora_32_V3) || \
+    defined(ARDUINO_HELTEC_WIFI_KIT_32_V3)
+#define SCREEN_WIRED_DEFAULT "ssd1306 sda=17 scl=18 rst=21 pwr=36"
+#elif defined(ARDUINO_HELTEC_WIFI_LORA_32_V2)
+#define SCREEN_WIRED_DEFAULT "ssd1306 sda=4 scl=15 rst=16 pwr=21"
+#elif defined(ARDUINO_HELTEC_WIFI_LORA_32) || defined(ARDUINO_HELTEC_WIFI_KIT_32) || defined(ARDUINO_TTGO_LoRa32_V1)
+#define SCREEN_WIRED_DEFAULT "ssd1306 sda=4 scl=15 rst=16"
+#elif defined(ARDUINO_TTGO_LoRa32_V2) || defined(ARDUINO_TTGO_LoRa32_v21new)
+#define SCREEN_WIRED_DEFAULT "ssd1306 sda=21 scl=22"
+#elif defined(ARDUINO_LILYGO_T3_S3)
+#define SCREEN_WIRED_DEFAULT "ssd1306 sda=18 scl=17"
+#elif defined(ARDUINO_LILYGO_T_DISPLAY)
+#define SCREEN_WIRED_DEFAULT "st7789 mosi=19 clk=18 cs=5 dc=16 rst=23 bl=4 w=135 h=240 btn=35"
+#else
+#define SCREEN_WIRED_DEFAULT ""
+#endif
+
+// A pin that must be driven high for the board to stay on when it runs from
+// its battery, or -1.
+#if defined(ARDUINO_M5STACK_STICKC_PLUS2)
+#define POWER_HOLD_PIN 4
+#else
+#define POWER_HOLD_PIN -1
 #endif
 
 // 1 = show the phone passkey on the bridge's screen while the pairing window

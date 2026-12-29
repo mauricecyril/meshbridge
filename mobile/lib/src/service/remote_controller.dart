@@ -14,6 +14,7 @@ import '../ble/remote_bridge_link.dart';
 import '../core/bridge_core.dart';
 import '../core/passthrough.dart';
 import '../core/remote_proto.dart';
+import '../core/wired_screen.dart';
 import '../firmware/esp_ota.dart' show OtaChannel;
 import 'bridge_controller.dart' show LogEntry;
 import 'settings_store.dart';
@@ -57,6 +58,9 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
 
   /// True if the bridge's firmware has the "set" command.
   bool get supportsSettings => hello?.hasSettings ?? false;
+
+  /// The bridge's screen, or null for firmware that says nothing about it.
+  RemoteScreen? screen;
 
   bool pairCrossesEncrypted(ChannelPair p) => encryptedPairs.contains('${p.meshcore}/${p.meshtastic}');
 
@@ -147,7 +151,8 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
     return _strongestFirst(found.values.where((f) => f.kind == kind && f.address != other));
   }
 
-  static List<RemoteFound> _strongestFirst(Iterable<RemoteFound> l) => l.toList()..sort((a, b) => b.rssi.compareTo(a.rssi));
+  static List<RemoteFound> _strongestFirst(Iterable<RemoteFound> l) =>
+      l.toList()..sort((a, b) => b.rssi.compareTo(a.rssi));
 
   /// True if the bridge speaks a newer protocol than this app knows.
   bool get protocolMismatch => hello != null && hello!.protocol != remoteProtocolVersion;
@@ -195,6 +200,7 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
 
   void _reset() {
     hello = null;
+    screen = null;
     stats = null;
     pairs = const [];
     found.clear();
@@ -245,11 +251,7 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
   ///
   /// Without a [pin] (the radio shows one on its screen, or has none), any PIN
   /// stored for it is removed: the bridge would use that one instead of asking.
-  Future<bool> pairRadio(
-    RemoteRadioId r,
-    String address, {
-    String? pin,
-  }) async {
+  Future<bool> pairRadio(RemoteRadioId r, String address, {String? pin}) async {
     lastFailure.remove(r);
     notifyListeners();
     if (!await _send(RemoteCommand.setRadio(r, address, pin: pin))) {
@@ -325,6 +327,21 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
 
   /// Every relay setting and tag back to the recommended values.
   Future<bool> resetAllSettings() async => supportsSettings && await _send(RemoteCommand.resetAllSettings());
+
+  /// Sets the screen wired to the board, or none. Returns what the bridge has
+  /// against it, or null if it saved it; it then restarts, and the app
+  /// reconnects by itself.
+  Future<String?> setScreen(WiredScreen? wired) async {
+    final reply = lines
+        .where((l) => (l is RemoteOk && l.command == 'screen') || (l is RemoteError && l.command == 'screen'))
+        .map((l) => l is RemoteError ? l.message : null)
+        .first
+        .timeout(const Duration(seconds: 8), onTimeout: () => 'The bridge did not answer. Try again.')
+        // The connection was closed for good in the meantime.
+        .onError<StateError>((_, _) => 'Not connected to the bridge.');
+    final sent = await _send(wired == null ? RemoteCommand.screenOff() : RemoteCommand.setScreen(wired));
+    return sent ? reply : 'Not connected to the bridge.';
+  }
 
   /// Switches the bridge to [m]. The bridge restarts (the app reconnects by
   /// itself) with the second radio forgotten and channel pairs reset.
@@ -431,6 +448,9 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
             _log('Relay setting ${line.key} is now ${line.tag ?? line.number}');
           }
         }
+      case RemoteScreen():
+        if (line.state != screen?.state && !line.working) _log('Screen: ${line.stateText}');
+        screen = line;
       case RemoteSettingEnd():
         if (_incomingSettings.isNotEmpty) settings = Map.unmodifiable(Map.of(_incomingSettings));
         _incomingSettings.clear();
@@ -464,7 +484,8 @@ class RemoteController extends ChangeNotifier implements OtaChannel {
         _awaitingPin.remove(radio);
         _log('${radioLabel(radio)}: ${FailureHelp.forCode(line.code, radio, mode).title}');
       case RemoteError(:final command, :final message):
-        lastError = message;
+        // Whoever changed the screen shows this itself.
+        if (command != 'screen') lastError = message;
         if (command == 'mode') switchingMode = false;
         _log('Bridge refused "$command": $message');
       case RemoteLog(:final text):

@@ -79,6 +79,10 @@ listed but has the same chip, the "most plain … boards" entry for that chip us
 | Seeed XIAO ESP32S3 | Seeed XIAO ESP32S3 | Hold B (BOOT) while you plug in the cable |
 | Heltec WiFi LoRa 32 V3 | Heltec WiFi LoRa 32 V3 | Hold PRG, press and release RST, release PRG |
 | M5Stack M5Stick (the original, black and white screen; not the M5StickC models) | M5Stack M5Stick | Unplug and plug in again; try another cable |
+| M5Stack M5StickC, C Plus, C Plus2 | the one with the same name | Unplug and plug in again; try another cable |
+| LilyGO T-Display | LilyGO T-Display | Hold BOOT, press and release RST, release BOOT |
+| LilyGO / TTGO LoRa32 V2.1 | LilyGO LoRa32 V2.1 | Unplug and plug in again; try another cable |
+| Heltec WiFi LoRa 32 V2 | Heltec WiFi LoRa 32 V2 | Hold PRG, press and release RST, release PRG |
 | M5Stack Atom Lite / Atom Matrix | M5Stack Atom | Unplug and plug in again; try another cable |
 | ESP32 DevKit and most plain ESP32 boards | ESP32 DevKit | Hold BOOT, press and release EN, release BOOT |
 | M5Stack Core (Basic / Gray) | M5Stack Core | Unplug and plug in again |
@@ -234,7 +238,7 @@ the settings. Only do this on an M5Stick: the app can't tell which board a plain
 | Transfer stops (phone too far, app closed, Cancel) | ESP32: keeps the current firmware; the half-written slot is never used | Move closer and try again |
 | The file is damaged or not for this board | Refuses it before switching (SHA-256, signature, chip check) | Nothing; it keeps running |
 | New ESP32 firmware does not start, crashes or hangs | The bootloader goes back to the previous version by itself | Nothing; the app says it rolled back |
-| New ESP32 firmware starts but the phone never confirms it | Goes back to the previous version after 10 minutes, or at the next restart | Reconnect within 10 minutes (or hold the button on a board with a screen); if it went back, install again |
+| New ESP32 firmware starts but the phone never confirms it | Goes back to the previous version after 10 minutes, or at the next restart | Reconnect within 10 minutes (or hold the bridge's button for 1 second: [which boards](esp32-ble.md#screen-and-button)); if it went back, install again |
 | nRF52840 transfer stops halfway | Stays in its update mode, waiting (it has no previous copy to go back to) | Tap **Send again** near the board, or copy the `.uf2` by USB ([section 5](#5-first-install-on-nrf52840-boards-copy-a-file)) |
 
 ---

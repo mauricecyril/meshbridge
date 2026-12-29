@@ -363,6 +363,9 @@ same ones, plus the board's hop limit and self-restart time): tap one to change 
 checks the value again and keeps it in flash. See
 [docs/esp32-ble.md](../docs/esp32-ble.md#relay-settings).
 
+Its **Screen and button** card sets up a screen and a button that you wired to an ESP32 board:
+[docs/esp32-ble.md](../docs/esp32-ble.md#a-screen-you-wired-yourself).
+
 ### Android and iOS in the background
 
 | | Android | iOS |
