@@ -257,9 +257,10 @@ class _RemoteBridgePageState extends State<RemoteBridgePage> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
               child: Text(
-                'The first time, your phone asks for the bridge\'s 6-digit passkey. It is printed on the '
-                'bridge\'s USB serial console (or set in its config.h). New phones can pair only during '
-                'the 2 minutes after the bridge powers on or after you hold its BOOT button for 1 second.',
+                'The first time, your phone asks for the bridge\'s 6-digit passkey. It is on the '
+                'bridge\'s screen, if it has one, while pairing is open, and on its USB serial console (or set in '
+                'its config.h). New phones can pair only during the 2 minutes after the bridge powers on or after '
+                'you hold its button for 1 second.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),

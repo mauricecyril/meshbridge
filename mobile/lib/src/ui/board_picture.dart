@@ -69,6 +69,10 @@ class _BoardPainter extends CustomPainter {
         for (final x in [0.3, 0.5, 0.7]) {
           button(x, 0.74, 0.09);
         }
+      case 'stick': // M5Stick: a narrow upright stick with a screen and one button
+        box(r(0.3, 0.08, 0.4, 0.84, 0.06));
+        canvas.drawRect(Rect.fromLTWH(0.375 * w, 0.17 * h, 0.25 * w, 0.47 * h), stroke);
+        button(0.5, 0.78);
       case 'nrf': // nRF52840 node: a rounded case
         box(r(0.16, 0.18, 0.68, 0.64, 0.2));
         usb(0.39, 0.84);

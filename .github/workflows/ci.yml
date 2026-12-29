@@ -29,6 +29,7 @@ permissions:
 env:
   ESP32_CORE: "esp32:esp32@3.3.4"     # rollback settings checked for this version
   NIMBLE: "NimBLE-Arduino@2.6.0"
+  LGFX: "LovyanGFX@1.3.2"             # boards with a screen
 jobs:
   python:
     runs-on: ubuntu-latest
@@ -73,6 +74,10 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -I esp32/tests/shim_ble \
               -I esp32/meshbridge_ble esp32/tests/test_ble_links.cpp -o /tmp/linktest && /tmp/linktest
+      - name: Host test of the bridge's screen and button (sanitizers on)
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -I esp32/meshbridge_ble \
+              esp32/tests/test_screen_logic.cpp -o /tmp/screentest && /tmp/screentest
       - name: Both sketches use the same protobuf_lite.h and bridge_logic.h
         run: |
           cmp esp32/meshbridge_esp32/protobuf_lite.h esp32/meshbridge_ble/protobuf_lite.h
@@ -102,11 +107,11 @@ jobs:
               -I esp32/meshbridge_ble esp32/tests/fuzz_ota.cpp -o /tmp/fuzz_ota
           /tmp/fuzz_ota -max_total_time=60 -print_final_stats=1
       - uses: arduino/setup-arduino-cli@b3cda96fddef6af6c56b4c5efb5c47e2357935db  # v2.1.0
-      - name: Install the ESP32 core and NimBLE
+      - name: Install the ESP32 core, NimBLE and LovyanGFX
         run: |
           arduino-cli core update-index
           arduino-cli core install "$ESP32_CORE"
-          arduino-cli lib install "$NIMBLE"
+          arduino-cli lib install "$NIMBLE" "$LGFX"
       - name: Compile the LoRa sketch (meshbridge_esp32)
         run: |
           arduino-cli compile --fqbn esp32:esp32:esp32s3 esp32/meshbridge_esp32

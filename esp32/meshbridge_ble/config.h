@@ -37,6 +37,17 @@
 #define PASSTHROUGH PT_OFF
 
 // ---------------------------------------------------------------------------
+// Boards the Arduino board list does not know
+// ---------------------------------------------------------------------------
+// The original M5Stick (black and white 1.3" screen, one front button; not
+// the M5StickC models) has no entry of its own: select "ESP32 Dev Module" and
+// remove the // below. tools/build-esp32.sh does this by itself.
+// #define ARDUINO_M5STICK
+#if defined(ARDUINO_M5STICK) && !defined(MB_BOARD_ID)
+#define MB_BOARD_ID "M5STICK"  // so updates from the phone app are the M5Stick's too
+#endif
+
+// ---------------------------------------------------------------------------
 // The two radios (preconfigured setup)
 // ---------------------------------------------------------------------------
 // Bluetooth address of each radio, "AA:BB:CC:DD:EE:FF", or "" to set it at
@@ -85,8 +96,9 @@ static const ChannelPair DEFAULT_CHANNEL_PAIRS[] = {
 
 // Six-digit passkey the phone must type to pair with the bridge, or -1 to
 // pick a random one on first boot. The random passkey is printed on the USB
-// serial console at every boot and with the "passkey" console command; it
-// is never sent over Bluetooth. Don't use 000000 or 123456.
+// serial console at every boot and with the "passkey" console command, and
+// shown on the bridge's screen (SCREEN_SHOW_PASSKEY below); it is never sent
+// over Bluetooth. Don't use 000000 or 123456.
 #define CONTROL_PASSKEY -1
 
 // New phones can pair only while the pairing window is open: for this many
@@ -95,7 +107,9 @@ static const ChannelPair DEFAULT_CHANNEL_PAIRS[] = {
 // earlier can always reconnect.
 #define PAIRING_WINDOW_SECONDS 120
 
-// The button that opens the pairing window (hold 1 s). Picked from the board
+// The bridge's button. Hold 1 s: opens the pairing window. On boards with a
+// screen it also steps through the screens and settings (short press = next,
+// hold = choose; see "Screen and button" in docs/esp32-ble.md). Picked from the board
 // you select in the Arduino IDE / arduino-cli; set your own GPIO (or -1 for
 // none) by replacing the whole #if block with one #define.
 // -1 = none: the window also opens at every start (power-on or reset button).
@@ -108,12 +122,14 @@ static const ChannelPair DEFAULT_CHANNEL_PAIRS[] = {
 //   RAK4631 on a base board, plain XIAO, ProMicro      -1  (no user button)
 // The prebuilt UF2 files use -1, which is safe on every board.
 #define PAIR_BUTTON_PIN -1
+#elif defined(ARDUINO_M5STICK)
+#define PAIR_BUTTON_PIN 35     // M5Stick (the original, with the black and white screen)
 #elif defined(ARDUINO_M5STACK_ATOMS3)
 #define PAIR_BUTTON_PIN 41     // M5Stack AtomS3 / AtomS3 Lite: the screen / top button
 #elif defined(ARDUINO_M5STACK_ATOM) || defined(ARDUINO_M5STACK_CORE)
 #define PAIR_BUTTON_PIN 39     // M5Stack Atom Lite / Matrix: top button; M5Stack Core: button A
-#elif defined(ARDUINO_M5STACK_STICKC_PLUS2)
-#define PAIR_BUTTON_PIN 37     // M5StickC Plus2: button A (front)
+#elif defined(ARDUINO_M5STACK_STICKC) || defined(ARDUINO_M5STACK_STICKC_PLUS) || defined(ARDUINO_M5STACK_STICKC_PLUS2)
+#define PAIR_BUTTON_PIN 37     // M5StickC, C Plus, C Plus2: button A (front)
 #elif defined(ARDUINO_M5STACK_STAMP_C3)
 #define PAIR_BUTTON_PIN 3      // M5Stamp C3: the button
 #elif defined(ARDUINO_M5STACK_CORES3)
@@ -123,6 +139,44 @@ static const ChannelPair DEFAULT_CHANNEL_PAIRS[] = {
 #else
 #define PAIR_BUTTON_PIN 0      // BOOT button on ESP32 and ESP32-S3 dev boards, M5Stamp S3
 #endif
+
+// ---------------------------------------------------------------------------
+// Screen (docs/esp32-ble.md, "Screen and button")
+// ---------------------------------------------------------------------------
+//   SCREEN_NONE        no screen; the button only opens the pairing window
+//   SCREEN_M5STICK     the original M5Stick's SH1107
+//   SCREEN_M5_COLOR    M5Stack boards LovyanGFX recognises by itself: Core
+//                      (Basic, Gray), AtomS3, StickC, StickC Plus and Plus2.
+//                      An AtomS3 Lite has no screen, which it notices.
+//   SCREEN_SSD1306     128x64 SSD1306 on I2C, with the pins below
+// Picked from the board, like the button; replace the whole #if block with
+// your own #define lines for a screen you wired yourself. Screens need the
+// LovyanGFX library. ESP32 only: nRF52840 builds have no screen support.
+#define SCREEN_NONE 0
+#define SCREEN_M5STICK 1
+#define SCREEN_M5_COLOR 2
+#define SCREEN_SSD1306 3
+#if defined(ARDUINO_M5STICK)
+#define SCREEN_TYPE SCREEN_M5STICK
+#elif defined(ARDUINO_M5STACK_ATOMS3) || defined(ARDUINO_M5STACK_CORE) || defined(ARDUINO_M5STACK_STICKC) || \
+    defined(ARDUINO_M5STACK_STICKC_PLUS) || defined(ARDUINO_M5STACK_STICKC_PLUS2)
+#define SCREEN_TYPE SCREEN_M5_COLOR
+#elif defined(ARDUINO_HELTEC_WIFI_LORA_32_V3) || defined(ARDUINO_heltec_wifi_lora_32_V3)
+#define SCREEN_TYPE SCREEN_SSD1306
+#define SCREEN_SDA 17
+#define SCREEN_SCL 18
+#define SCREEN_RST 21          // -1 = not connected
+#define SCREEN_POWER_PIN 36    // driven low to power the screen; -1 = always powered
+#define SCREEN_ROTATION 2      // 0-3, quarter turns
+#else
+#define SCREEN_TYPE SCREEN_NONE
+#endif
+
+// 1 = show the phone passkey on the bridge's screen while the pairing window
+// is open, so no USB console is needed to pair a phone. Anyone who can press
+// the button can then read it (and pair), like anyone with a USB cable. Set 0
+// if strangers can reach the board.
+#define SCREEN_SHOW_PASSKEY 1
 
 // ---------------------------------------------------------------------------
 // Firmware updates from the phone app (docs/firmware-updates.md)

@@ -40,6 +40,9 @@
  *   bridge.cpp      settings storage, relay rules, main loop
  *   radios.cpp      Bluetooth connections to the two radios
  *   control.cpp     phone control service and USB serial console
+ *   screen.cpp      the button, and the screen on boards that have one
+ *   screen_logic.h  screens, menus and what the button does (host unit tested)
+ *   screen_draw.h   draws them (library "LovyanGFX", only used on boards with a screen)
  *   bridge_logic.h  relay rules and message formats (host unit tested)
  *   settings.h      settings and command input checks (host unit tested)
  *   protobuf_lite.h minimal protobuf reader/writer (shared with meshbridge_esp32)

@@ -147,6 +147,7 @@ class RadioLink : public NimBLEClientCallbacks {
     resetProtocol();
     m_failures = 0;
     m_refusals = 0;
+    m_lastFail = "";
     const char *addr = g_settings.radio[m_id].addr;
     hwLock();
     strlcpy(s_targets[m_id], addr, sizeof(s_targets[m_id]));
@@ -179,6 +180,14 @@ class RadioLink : public NimBLEClientCallbacks {
     out(sinks, "radio %s %s addr=%s pin=%s name=%s pin_wait=%d",
         radioTag(m_id), stateName(m_state), r.addr[0] ? r.addr : "-",
         r.pin == NO_PIN ? "none" : "set", m_peerName[0] ? m_peerName : "-", m_pinWaiting ? 1 : 0);
+  }
+
+  void view(RadioView &v) const {
+    v.chosen = hasAddress();
+    v.ready = ready();
+    v.pinWaiting = m_pinWaiting;
+    v.state = stateName(m_state);
+    v.lastFail = m_lastFail;
   }
 
   // ---- called by loop() -------------------------------------------------
@@ -307,6 +316,7 @@ class RadioLink : public NimBLEClientCallbacks {
     if (m_state == LINK_READY) return;
     m_failures = 0;
     m_refusals = 0;
+    m_lastFail = "";
     setState(LINK_READY);
   }
 
@@ -316,6 +326,7 @@ class RadioLink : public NimBLEClientCallbacks {
   // wrong_firmware, timeout, link_lost, rebooted, silent.
   void fail(const char *code, const char *why) {
     out(TO_ALL, "fail %s %s %s", radioTag(m_id), code, why);
+    m_lastFail = code;  // always a string constant
     // Refused pairings while we hold a bond usually mean the radio was
     // reset and forgot us. Drop our old keys so the next try pairs from
     // scratch with the stored PIN (or asks for it), without user action.
@@ -423,6 +434,7 @@ class RadioLink : public NimBLEClientCallbacks {
   uint32_t m_seq = 0;
   bool m_found = false;
   uint8_t m_failures = 0;
+  const char *m_lastFail = "";  // code of the last failure, "" once ready
   uint8_t m_refusals = 0;  // "wrong_pin" failures in a row
   uint32_t m_nextAttempt = 0, m_deadline = 0;
 };
@@ -743,6 +755,7 @@ void radiosRestart(int which) {
 bool radiosProvidePin(RadioId r, uint32_t pin) { return linkFor(r)->providePin(pin); }
 bool radioReady(RadioId r) { return linkFor(r)->ready(); }
 void radioStatusLine(RadioId r, uint8_t sinks) { linkFor(r)->statusLine(sinks); }
+void radioView(RadioId r, RadioView &v) { linkFor(r)->view(v); }
 uint32_t meshcoreClock() { return s_mc.clock(); }
 
 bool radioSend(RadioId r, uint8_t channel, const char *text) {

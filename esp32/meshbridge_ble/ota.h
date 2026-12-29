@@ -25,6 +25,9 @@ void otaStatusLine(uint8_t sinks);   // "ota state=... " line for status
 // check a signature for need (see config.h).
 void otaOwnerPresent();
 
+// Firmware update being received: 0-100 %, or -1 if there is none.
+int otaPercent();
+
 // "esp" (the bridge writes updates itself), "dfu" (bootloader update mode)
 // or "none" (this build cannot update over Bluetooth).
 const char *otaMode();

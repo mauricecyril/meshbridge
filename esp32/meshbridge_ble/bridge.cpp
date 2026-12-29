@@ -489,6 +489,10 @@ void passthroughFromRadio(RadioId heardBy, const MtEvent &ev) {
       dm ? "DM" : "channel", (unsigned)ev.dataLen);
 }
 
+uint8_t relayQueued(RadioId r) {
+  return r == RADIO_MT ? (uint8_t)(s_toMt.count + s_rawToMt.count) : (uint8_t)(s_toMc.count + s_rawToMc.count);
+}
+
 // Sends at most one queued message per radio, respecting the send gaps.
 // Messages wait in the queue while a radio is reconnecting.
 // Passed-through envelopes share the gap with text: both use the mesh's airtime.
@@ -496,11 +500,14 @@ static void pumpOutboxes(uint32_t now) {
   const uint32_t gapMt = relayValue(TUN_GAP_MT) * 1000UL;
   if (radioReady(RADIO_MT) && now - s_toMt.lastSend >= gapMt) {
     if (s_toMt.front()) {
-      if (radioSend(RADIO_MT, s_toMt.frontChannel(), s_toMt.front())) g_stats.toMt++;
+      if (radioSend(RADIO_MT, s_toMt.frontChannel(), s_toMt.front())) { g_stats.toMt++; g_stats.lastToMt = now; }
       s_toMt.pop();
       s_toMt.lastSend = now;
     } else if (s_rawToMt.count) {
-      if (radioSendRaw(RADIO_MT, s_rawToMt.buf[s_rawToMt.head], s_rawToMt.len[s_rawToMt.head])) g_stats.ptBtoA++;
+      if (radioSendRaw(RADIO_MT, s_rawToMt.buf[s_rawToMt.head], s_rawToMt.len[s_rawToMt.head])) {
+        g_stats.ptBtoA++;
+        g_stats.lastToMt = now;
+      }
       s_rawToMt.pop();
       s_toMt.lastSend = now;
     }
@@ -508,11 +515,14 @@ static void pumpOutboxes(uint32_t now) {
   const uint32_t gapMc = radiosMode() == MODE_MT_MT ? gapMt : relayValue(TUN_GAP_MC) * 1000UL;  // the "mc" slot's radio
   if (radioReady(RADIO_MC) && now - s_toMc.lastSend >= gapMc) {
     if (s_toMc.front()) {
-      if (radioSend(RADIO_MC, s_toMc.frontChannel(), s_toMc.front())) g_stats.toMc++;
+      if (radioSend(RADIO_MC, s_toMc.frontChannel(), s_toMc.front())) { g_stats.toMc++; g_stats.lastToMc = now; }
       s_toMc.pop();
       s_toMc.lastSend = now;
     } else if (s_rawToMc.count) {
-      if (radioSendRaw(RADIO_MC, s_rawToMc.buf[s_rawToMc.head], s_rawToMc.len[s_rawToMc.head])) g_stats.ptAtoB++;
+      if (radioSendRaw(RADIO_MC, s_rawToMc.buf[s_rawToMc.head], s_rawToMc.len[s_rawToMc.head])) {
+        g_stats.ptAtoB++;
+        g_stats.lastToMc = now;
+      }
       s_rawToMc.pop();
       s_toMc.lastSend = now;
     }
@@ -540,6 +550,8 @@ void setup() {
       hwChipName(), g_bootReason);
   loadSettings();  // radios, PINs and channel pairs saved in flash: bridging resumes on its own
   otaBegin();      // is this the first start of a firmware update that still needs confirming?
+
+  screenBegin();   // needs the settings (brightness, rotation)
 
   hwWatchdogBegin(WDT_SECONDS);
 
@@ -580,6 +592,7 @@ void loop() {
   passthroughPoll(now);
   pumpOutboxes(now);
   checkRecovery(now);
+  screenPoll(now);
 
   // Every 10 minutes log free heap: a steady number over days means no leak.
   static uint32_t lastHeapLog = 0;

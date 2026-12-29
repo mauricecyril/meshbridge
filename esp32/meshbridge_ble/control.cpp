@@ -10,14 +10,15 @@
 //   - Both characteristics require an encrypted, MITM-authenticated link
 //     (Bluetooth "passkey entry" pairing, LE Secure Connections). The phone
 //     must type the six-digit control passkey to pair; the passkey itself is
-//     never sent over Bluetooth, only shown on the USB console.
+//     never sent over Bluetooth, only shown on the USB console and on the
+//     bridge's own screen, if it has one, while pairing is open.
 //   - New phones can only pair while the pairing window is open (after
 //     power-on, a press of the BOOT button, or the "pairing" command). At
 //     other times a random, unknown passkey is used, so pairing fails.
 //   - A phone that types a wrong passkey learns a few bits of it (that is
 //     how passkey entry works), so failed pairings are counted, across
 //     restarts: after PAIRING_MAX_FAILURES a random passkey is replaced by a
-//     new one (shown on the USB console), and a passkey fixed in config.h
+//     new one (shown on the USB console and screen), and a passkey fixed in config.h
 //     stops accepting new phones until the pair button is held or
 //     "pairing" is typed on the console.
 //   - A phone that pairs without the passkey ("Just Works", for phones
@@ -54,6 +55,7 @@ static volatile uint32_t s_pairingUntil = 0;
 static volatile uint8_t s_pairingFailures = 0;
 static uint8_t s_savedFailures = 0;  // loop task: the value last written to flash
 static bool s_lockAnnounced = false;
+static uint32_t s_pairAttempts = 0;  // phones that started pairing since the start (loop task)
 static const bool PASSKEY_IS_RANDOM = CONTROL_PASSKEY < 0;
 
 #if ENABLE_BLE_CONTROL
@@ -69,6 +71,18 @@ bool phoneConnected() {
 #else
   return false;
 #endif
+}
+
+void phoneView(PhoneView &v) {
+#if ENABLE_BLE_CONTROL
+  v.connected = s_phoneTrusted && phoneConnected();
+#else
+  v.connected = false;
+#endif
+  const bool open = pairingOpen();
+  v.pairingLeft = open ? (uint16_t)((s_pairingUntil - millis()) / 1000 + 1) : 0;
+  v.passkey = open ? g_settings.controlPasskey : NO_PIN;
+  v.attempts = s_pairAttempts;
 }
 
 void openPairingWindow(uint32_t seconds, bool byOwner) {
@@ -217,9 +231,6 @@ void controlBegin() {
   adv->start();
   openPairingWindow(PAIRING_WINDOW_SECONDS, false);  // at every start; does not lift a lockout
 #endif
-#if PAIR_BUTTON_PIN >= 0
-  hwButtonBegin(PAIR_BUTTON_PIN);
-#endif
 #if ENABLE_SERIAL_CONSOLE
   out(TO_SERIAL, "Control passkey for the phone app: %06u (shown only here)", (unsigned)g_settings.controlPasskey);
 #endif
@@ -246,6 +257,7 @@ void controlHandle(const Event &e) {
 #if ENABLE_BLE_CONTROL
   switch (e.kind) {
     case EV_PHONE_PAIR_ATTEMPT:
+      s_pairAttempts++;
       out(TO_SERIAL, "phone pairing attempt (%u of %u allowed before the passkey is %s)",
           (unsigned)s_pairingFailures, (unsigned)PAIRING_MAX_FAILURES, PASSKEY_IS_RANDOM ? "changed" : "locked");
       break;
@@ -345,20 +357,6 @@ void controlPoll(uint32_t now) {
     out(TO_SERIAL, "phone did not pair within 90 s; disconnecting");
     s_server->disconnect(s_phoneHandle);
     s_phoneSince = now;  // don't repeat every loop while the disconnect completes
-  }
-#endif
-#if PAIR_BUTTON_PIN >= 0
-  // Pair button (BOOT on ESP32-S3) held for 1 s opens the pairing window.
-  static uint32_t pressedAt = 0;
-  if (hwButtonPressed(PAIR_BUTTON_PIN)) {
-    if (!pressedAt) pressedAt = now | 1;
-    else if (pressedAt != 1 && now - pressedAt > 1000) {
-      openPairingWindow(PAIRING_WINDOW_SECONDS, true);
-      otaOwnerPresent();  // a hand on the board: also allows an update the bridge can't verify
-      pressedAt = 1;
-    }
-  } else {
-    pressedAt = 0;
   }
 #endif
 #if ENABLE_SERIAL_CONSOLE

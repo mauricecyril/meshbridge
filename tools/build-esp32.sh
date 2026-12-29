@@ -11,7 +11,7 @@
 #
 # Usage: tools/build-esp32.sh [output-dir] [version]
 #        (defaults: build/esp32, the version in bridge.h)
-# Needs: arduino-cli with the "esp32" core and NimBLE-Arduino installed (see
+# Needs: arduino-cli with the "esp32" core, NimBLE-Arduino and LovyanGFX installed (see
 # docs/esp32-ble.md, or what .github/workflows/ci.yml does).
 set -euo pipefail
 
@@ -20,13 +20,16 @@ OUT="${1:-build/esp32}"
 VERSION="${2:-}"
 SKETCH=esp32/meshbridge_ble
 
-# slug|FQBN (options after the board name)|name people know it by
+# slug|FQBN (options after the board name)|name people know it by[|board name]
+# The board name (build.board) is only for boards the ESP32 core has no entry
+# for: it becomes ARDUINO_<name> for config.h, and the name updates go by.
 BOARDS=(
   "esp32s3|esp32:esp32:esp32s3|ESP32-S3 DevKit and most plain ESP32-S3 boards"
   "m5stack_atoms3|esp32:esp32:m5stack_atoms3|M5Stack AtomS3 / AtomS3 Lite"
   "xiao_esp32s3|esp32:esp32:XIAO_ESP32S3|Seeed XIAO ESP32S3"
   "heltec_wifi_lora_32_v3|esp32:esp32:heltec_wifi_lora_32_V3|Heltec WiFi LoRa 32 V3"
   "esp32|esp32:esp32:esp32|ESP32 DevKit and most plain ESP32 boards"
+  "m5stick|esp32:esp32:esp32|M5Stack M5Stick (the original, black and white screen)|M5STICK"
   "m5stack_atom|esp32:esp32:m5stack_atom:PartitionScheme=default|M5Stack Atom Lite / Atom Matrix"
   "m5stack_core|esp32:esp32:m5stack_core|M5Stack Core (Basic / Gray)"
   "esp32c3|esp32:esp32:esp32c3|ESP32-C3 DevKit and SuperMini boards"
@@ -50,11 +53,13 @@ if [ -n "${ARDUINO_CLI_EXTRA:-}" ]; then
 fi
 
 for entry in "${BOARDS[@]}"; do
-  IFS='|' read -r slug fqbn name <<<"$entry"
+  IFS='|' read -r slug fqbn name board_name <<<"$entry"
+  board_args=()
+  [ -z "$board_name" ] || board_args=(--build-property "build.board=$board_name")
   echo "== $slug ($fqbn)"
   work="$OUT/work/$slug"
-  arduino-cli compile --fqbn "$fqbn" --warnings all "${EXTRA[@]}" --output-dir "$work" "$SKETCH"
-  props=$(arduino-cli compile --fqbn "$fqbn" "${EXTRA[@]}" --show-properties "$SKETCH")
+  arduino-cli compile --fqbn "$fqbn" --warnings all "${EXTRA[@]}" "${board_args[@]}" --output-dir "$work" "$SKETCH"
+  props=$(arduino-cli compile --fqbn "$fqbn" "${EXTRA[@]}" "${board_args[@]}" --show-properties "$SKETCH")
   prop() { grep -m1 "^$1=" <<<"$props" | cut -d= -f2-; }
   board=$(prop build.board)
   mcu=$(prop build.mcu)

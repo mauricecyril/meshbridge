@@ -215,7 +215,7 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
       context,
       Icons.developer_board,
       'The bridge board (a plain ESP32 such as an M5Stack AtomS3, or an nRF52840) is flashed and powered. Keep its USB serial '
-      'console open the first time: it shows the 6-digit passkey you need in step 2.',
+      'console open the first time, unless the board has a screen: it shows the 6-digit passkey you need in step 2.',
     ),
     _bullet(
       context,
@@ -255,16 +255,17 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
     return [
       _h(context, 'Connect to the bridge'),
       _p(
-        'Your phone pairs with the bridge once, using the bridge\'s 6-digit passkey. It is printed on the '
-        'bridge\'s USB serial console at every start ("Control passkey for the phone app: …"), or it is the '
-        'CONTROL_PASSKEY set in config.h.',
+        'Your phone pairs with the bridge once, using the bridge\'s 6-digit passkey. A bridge with a '
+        'screen shows it after you hold its button for 1 second. Otherwise it is printed on the bridge\'s USB '
+        'serial console at every start ("Control passkey for the phone app: …"), or it is the CONTROL_PASSKEY '
+        'set in config.h.',
       ),
       Card(
         child: ListTile(
           leading: const Icon(Icons.timer_outlined),
           title: const Text('New phones can pair only for 2 minutes'),
           subtitle: const Text(
-            '…after the bridge powers on, or after you hold its BOOT button for 1 second. '
+            '…after the bridge powers on, or after you hold its button (often marked BOOT) for 1 second. '
             'Do that now if the bridge has been on for a while.',
           ),
         ),
@@ -304,8 +305,8 @@ class _RemoteSetupWizardState extends State<RemoteSetupWizard> {
               leading: Icon(Icons.error_outline),
               title: Text('The phone couldn\'t pair with the bridge'),
               subtitle: Text(
-                'Hold the bridge\'s BOOT button for 1 second (opens pairing for 2 minutes), check '
-                'the passkey on its console, then tap Try again. If you paired this phone before a factory '
+                'Hold the bridge\'s button for 1 second (opens pairing for 2 minutes), check '
+                'the passkey on its screen or console, then tap Try again. If you paired this phone before a factory '
                 'reset, first remove "MeshBridge-…" from your phone\'s Bluetooth settings.',
               ),
             ),
